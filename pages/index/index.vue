@@ -102,7 +102,7 @@ export default {
       payUrl: '',
       qrDisplaySrc: '',
       qrExpireAt: 0,
-      qrSizePx: 320,
+      qrSizePx: 390,
       subjectOptions: ['商品', '餐饮', '服务', '自定义'],
       subjectPresetIndex: 0,
       subjectIsCustom: false,
@@ -453,18 +453,20 @@ export default {
 .currency-symbol {
   font-size: 40rpx;
   font-weight: 600;
-  color: #303133;
+  color: #f3b416;
   margin-right: 12rpx;
+  text-shadow: 0 2rpx 4rpx rgba(179, 124, 0, 0.3);
 }
 
 .amount-input {
   flex: 1;
   font-size: 44rpx;
   font-weight: 600;
-  color: #303133;
+  color: #f3b416;
   background: transparent;
   border: none;
   outline: none;
+  text-shadow: 0 2rpx 4rpx rgba(179, 124, 0, 0.3);
 }
 
 .info-card.compact {
@@ -615,33 +617,72 @@ export default {
 }
 
 .qr-card {
-  background: #ffffff;
-  border-radius: 20rpx;
+  /* 金色收款面板：渐变底色 + 描边 + 3D 立体效果 */
+  background: linear-gradient(145deg, #fff6cc 0%, #ffd86a 38%, #f3b416 100%);
+  border: 4rpx solid rgba(179, 124, 0, 0.85);
+  border-radius: 28rpx;
   padding: 24rpx;
   display: flex;
   flex-direction: column;
   align-items: center;
-  box-shadow: 0 6rpx 20rpx rgba(0, 0, 0, 0.08);
-  min-height: 360rpx;
+  /* 3D：外阴影 + 金色光晕 + 内高光/内阴影 */
+  box-shadow:
+    0 14rpx 26rpx rgba(0, 0, 0, 0.18),
+    0 8rpx 14rpx rgba(255, 215, 0, 0.22),
+    inset 0 2rpx 0 rgba(255, 255, 255, 0.9),
+    inset 0 -6rpx 12rpx rgba(140, 90, 0, 0.22);
+  min-height: 445rpx;
   box-sizing: border-box;
+  position: relative;
+  overflow: hidden;
+}
+
+.qr-card::before {
+  /* 顶部高光，让“金属”更立体 */
+  content: '';
+  position: absolute;
+  left: -10%;
+  top: -40%;
+  width: 120%;
+  height: 60%;
+  background: radial-gradient(circle at 30% 40%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 60%);
+  transform: rotate(-6deg);
+  pointer-events: none;
+}
+
+.qr-card::after {
+  /* 细描边（内描边）增强层次 */
+  content: '';
+  position: absolute;
+  inset: 6rpx;
+  border-radius: 22rpx;
+  border: 2rpx solid rgba(255, 255, 255, 0.45);
+  pointer-events: none;
 }
 
 .qr-image,
 .qr-canvas {
-  width: 320rpx;
-  height: 320rpx;
+  width: 390rpx;
+  height: 390rpx;
   border-radius: 12rpx;
   flex-shrink: 0;
+  /* 让二维码块“嵌入”金色面板一点点 */
+  box-shadow:
+    0 10rpx 18rpx rgba(0, 0, 0, 0.12),
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.7);
 }
 
 .qr-placeholder {
-  width: 320rpx;
-  height: 320rpx;
+  width: 390rpx;
+  height: 390rpx;
   border-radius: 12rpx;
-  background: #f5f7fa;
+  background: rgba(255, 255, 255, 0.55);
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow:
+    0 10rpx 18rpx rgba(0, 0, 0, 0.12),
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.7);
 }
 
 .qr-placeholder-text {
@@ -652,7 +693,7 @@ export default {
 .qr-tip {
   margin-top: 16rpx;
   font-size: 24rpx;
-  color: #909399;
+  color: rgba(90, 60, 0, 0.9);
   text-align: center;
   min-height: 36rpx;
 }

@@ -3,7 +3,7 @@
     <!-- 商户信息卡片 -->
     <view class="card">
       <view class="card-header">
-        <text class="card-title">商户信息</text>
+        <text class="card-title">配置信息</text>
       </view>
       <view class="card-body">
         <view class="form-item">
@@ -205,9 +205,16 @@ export default {
 }
 
 .form-textarea-pid {
-  min-height: 88rpx;
-  height: 88rpx;
-  line-height: 1.5;
+  /* 商户号通常较短：做成更紧凑的“单行输入”观感 */
+  min-height: 76rpx;
+  height: 76rpx;
+  line-height: 40rpx;
+  width: 80%;
+  max-width: 560rpx;
+  margin: 0 auto;
+  padding: 18rpx 20rpx;
+  border-radius: 18rpx;
+  font-size: 28rpx;
 }
 
 .form-input {
@@ -252,6 +259,19 @@ export default {
   overflow-wrap: break-word;
   max-width: 100%;
   white-space: pre-wrap;
+}
+
+/* 覆盖 .form-textarea 的默认高度，让 PID 更像单行输入 */
+.form-textarea.form-textarea-pid {
+  min-height: 56rpx;
+  height: 56rpx;
+  line-height: 28rpx;
+  padding: 14rpx 18rpx;
+  width: 70%;
+  max-width: 480rpx;
+  margin: 0 auto;
+  border-radius: 16rpx;
+  font-size: 28rpx;
 }
 
 .form-textarea:focus {
