@@ -15,6 +15,9 @@
  * - 短信发送处提供伪实现，实际对接请按阿里云 / 腾讯云官方 SDK 填充
  */
 
+// 不直接输出 PHP 错误，保证接口只返回 JSON（错误记入日志）
+ini_set('display_errors', '0');
+
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
@@ -645,6 +648,169 @@ try {
             ]);
             break;
 
+        case 'list_poster_templates':
+            // 返回可选海报模板列表（id + 展示名），供前端选择
+            $tplFile = __DIR__ . '/poster_templates.php';
+            if (!file_exists($tplFile)) {
+                json_response([], 1, '收款码模板配置文件不存在');
+            }
+            $templates = require $tplFile;
+            $list = [];
+            foreach ($templates as $id => $cfg) {
+                $list[] = [
+                    'id'   => $id,
+                    'name' => $cfg['name'] ?? $id,
+                ];
+            }
+            json_response(['list' => $list]);
+            break;
+
+        case 'create_poster':
+            // 生成收款海报（模板 + 二维码），参考 user/onecode 方案
+            $uid = require_login();
+            $qrUrl = trim($_POST['qr_url'] ?? '');
+            $template = trim($_POST['template'] ?? 'dianshangma');
+            $merchantName = trim($_POST['merchant_name'] ?? '');
+
+            if ($qrUrl === '') {
+                json_response([], 1, 'qr_url 不能为空');
+            }
+
+            // 读取模板配置
+            $tplFile = __DIR__ . '/poster_templates.php';
+            if (!file_exists($tplFile)) {
+                json_response([], 1, '收款码模板配置文件不存在');
+            }
+            $templates = require $tplFile;
+            if (empty($templates[$template])) {
+                json_response([], 1, '收款码模板不存在');
+            }
+            $cfg = $templates[$template];
+            // 解析模板背景图路径：仅用站点根目录+user/imgs，避免路径含 .. 触发 open_basedir 限制
+            $filename = $cfg['bgFile'] ?? (isset($cfg['bg']) ? basename($cfg['bg']) : '');
+            if ($filename === '') {
+                json_response([], 1, '收款码模板背景图未配置');
+            }
+            $siteRoot = null;
+            if (isset($_SERVER['DOCUMENT_ROOT']) && $_SERVER['DOCUMENT_ROOT'] !== '') {
+                $siteRoot = rtrim($_SERVER['DOCUMENT_ROOT'], '/\\');
+            }
+            if ($siteRoot === null || $siteRoot === '') {
+                $parent = @realpath(__DIR__ . DIRECTORY_SEPARATOR . '..');
+                if ($parent !== false) {
+                    $siteRoot = $parent;
+                }
+            }
+            $resolved = null;
+            if ($siteRoot !== null && $siteRoot !== '') {
+                $p = $siteRoot . DIRECTORY_SEPARATOR . 'user' . DIRECTORY_SEPARATOR . 'imgs' . DIRECTORY_SEPARATOR . $filename;
+                if (@is_file($p)) {
+                    $resolved = $p;
+                }
+            }
+            if ($resolved === null) {
+                json_response([], 1, '收款码模板背景图不存在，请将 ' . $filename . ' 放到服务器 user/imgs/ 目录下');
+            }
+            $cfg['bg'] = $resolved;
+
+            // 生成二维码小图（仅负责二维码，不包含模板）
+            $qrApiUrl = 'https://api.qrserver.com/v1/create-qr-code/?size='
+                . intval($cfg['qrWidth'] ?? 400) . 'x' . intval($cfg['qrHeight'] ?? 400)
+                . '&data=' . rawurlencode($qrUrl);
+            $qrBin = @file_get_contents($qrApiUrl);
+            if ($qrBin === false || strlen($qrBin) === 0) {
+                json_response([], 1, '生成二维码失败');
+            }
+            $qrImg = @imagecreatefromstring($qrBin);
+            if (!$qrImg) {
+                json_response([], 1, '解析二维码图片失败');
+            }
+
+            // 加载模板背景图
+            $bgPath = $cfg['bg'];
+            $bgExt = strtolower(pathinfo($bgPath, PATHINFO_EXTENSION));
+            switch ($bgExt) {
+                case 'jpg':
+                case 'jpeg':
+                    $bgImg = @imagecreatefromjpeg($bgPath);
+                    break;
+                case 'png':
+                default:
+                    $bgImg = @imagecreatefrompng($bgPath);
+                    break;
+            }
+            if (!$bgImg) {
+                imagedestroy($qrImg);
+                json_response([], 1, '加载模板背景图失败');
+            }
+
+            // 画布尺寸与支付系统一致：用配置的 imgWidth/imgHeight，背景图缩放至该尺寸（见 模板教程文档.md）
+            $imgWidth = intval($cfg['imgWidth'] ?? imagesx($bgImg));
+            $imgHeight = intval($cfg['imgHeight'] ?? imagesy($bgImg));
+            $canvas = imagecreatetruecolor($imgWidth, $imgHeight);
+            imagecopyresampled($canvas, $bgImg, 0, 0, 0, 0, $imgWidth, $imgHeight, imagesx($bgImg), imagesy($bgImg));
+
+            // 二维码尺寸与位置：未配置 qrLeft/qrTop 时按居中公式 (imgWidth-qrWidth)/2,(imgHeight-qrHeight)/2
+            $qrWidth = intval($cfg['qrWidth'] ?? 400);
+            $qrHeight = intval($cfg['qrHeight'] ?? 400);
+            $qrLeft = isset($cfg['qrLeft']) ? intval($cfg['qrLeft']) : intval(($imgWidth - $qrWidth) / 2);
+            $qrTop = isset($cfg['qrTop']) ? intval($cfg['qrTop']) : intval(($imgHeight - $qrHeight) / 2);
+
+            // 将二维码贴到模板上
+            imagecopyresampled(
+                $canvas,
+                $qrImg,
+                $qrLeft,
+                $qrTop,
+                0,
+                0,
+                $qrWidth,
+                $qrHeight,
+                imagesx($qrImg),
+                imagesy($qrImg)
+            );
+
+            // 简单文字：扫码向 XX 付款（可根据需要扩展）
+            if ($merchantName !== '') {
+                $fontColorHex = $cfg['fontColor'] ?? '#333333';
+                $fontColorHex = ltrim($fontColorHex, '#');
+                if (strlen($fontColorHex) === 6) {
+                    $r = hexdec(substr($fontColorHex, 0, 2));
+                    $g = hexdec(substr($fontColorHex, 2, 2));
+                    $b = hexdec(substr($fontColorHex, 4, 2));
+                } else {
+                    $r = $g = $b = 51;
+                }
+                $color = imagecolorallocate($canvas, $r, $g, $b);
+                $text = '扫码向 ' . $merchantName . ' 付款';
+                // 使用简单字体，防止服务器没有 TTF 字体时报错
+                $y = intval($cfg['textY'] ?? ($qrTop + $qrHeight + 60));
+                imagestring($canvas, 5, intval(($imgWidth - strlen($text) * 9) / 2), $y, $text, $color);
+            }
+
+            imagedestroy($bgImg);
+            imagedestroy($qrImg);
+
+            // 保存到服务器
+            $posterDir = __DIR__ . '/posters';
+            if (!is_dir($posterDir)) {
+                @mkdir($posterDir, 0775, true);
+            }
+            $filename = 'poster_' . $uid . '_' . date('YmdHis') . '_' . mt_rand(1000, 9999) . '.png';
+            $filePath = $posterDir . '/' . $filename;
+            imagepng($canvas, $filePath);
+            imagedestroy($canvas);
+
+            // 构造可访问 URL（基于当前 api.php 的路径）
+            $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+            $host = $_SERVER['HTTP_HOST'] ?? '';
+            $basePath = rtrim(dirname($_SERVER['SCRIPT_NAME']), '/\\'); // /uniapp/backend 或 /backend
+            $publicUrl = $scheme . '://' . $host . $basePath . '/posters/' . $filename;
+
+            json_response([
+                'poster_url' => $publicUrl,
+            ]);
+            break;
         case 'query_order':
             $uid = require_login();
             $trade_no = trim($_POST['trade_no'] ?? '');

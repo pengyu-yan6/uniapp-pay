@@ -60,6 +60,25 @@
         </button>
       </view>
 
+      <!-- 收款码牌海报预览 -->
+      <view v-if="posterPreviewVisible" class="poster-mask">
+        <view class="poster-dialog">
+          <image v-if="posterImage" :src="posterImage" mode="widthFix" class="poster-image" />
+          <view class="poster-actions">
+            <button class="btn poster-btn-cancel" @click="posterPreviewVisible = false">取消</button>
+            <button class="btn poster-btn-save" @click="confirmSavePoster">保存到相册</button>
+          </view>
+          <text class="poster-tip">如当前环境不支持自动保存，可长按图片手动保存。</text>
+        </view>
+      </view>
+
+      <!-- 隐藏的海报 canvas（用于绘制电商码风格收款码牌） -->
+      <canvas
+        canvas-id="posterCanvas"
+        id="posterCanvas"
+        style="position:absolute;left:-9999px;top:-9999px;width:600px;height:900px"
+      />
+
       <!-- 备注（内置选项 + 自定义）/ 有效期（可自定） -->
       <view class="card info-card compact">
         <view class="info-item">
@@ -73,6 +92,26 @@
           <view v-else class="info-input-row">
             <input class="info-input" v-model="subjectCustom" placeholder="输入自定义备注" />
             <text class="info-link" @click="subjectIsCustom = false">选预设</text>
+          </view>
+        </view>
+        <view class="info-divider"></view>
+        <view class="info-item">
+          <text class="info-label">海报模板</text>
+          <picker
+            v-if="posterTemplates.length"
+            mode="selector"
+            :range="posterTemplates"
+            range-key="name"
+            :value="posterTemplateIndex"
+            @change="onPosterTemplateChange"
+          >
+            <view class="info-picker">
+              <text class="info-value">{{ (posterTemplates[posterTemplateIndex] && posterTemplates[posterTemplateIndex].name) || '请选择' }}</text>
+              <text class="picker-arrow">›</text>
+            </view>
+          </picker>
+          <view v-else class="info-picker">
+            <text class="info-value placeholder">加载中...</text>
           </view>
         </view>
         <view class="info-divider"></view>
@@ -107,6 +146,9 @@ export default {
       qrDisplaySrc: '',
       qrExpireAt: 0,
       qrSizePx: 390,
+      posterImage: '',
+      posterPreviewVisible: false,
+      savingPoster: false,
       subjectOptions: ['商品', '餐饮', '服务', '自定义'],
       subjectPresetIndex: 0,
       subjectIsCustom: false,
@@ -120,7 +162,9 @@ export default {
         { value: 'wxpay', label: '微信收款' }
       ],
       currentPayTypeIndex: 0,
-      generatingQr: false
+      generatingQr: false,
+      posterTemplates: [],
+      posterTemplateIndex: 0
     }
   },
   computed: {
@@ -184,6 +228,21 @@ export default {
       if (m < 1) m = 1
       if (m > 720) m = 720
       this.expireCustomMinutes = m
+    },
+    onPosterTemplateChange(e) {
+      this.posterTemplateIndex = Number(e.detail.value)
+    },
+    async loadPosterTemplates() {
+      try {
+        const res = await this.request('list_poster_templates', {})
+        const list = (res && res.list) ? res.list : []
+        this.posterTemplates = list
+        if (list.length && this.posterTemplateIndex >= list.length) {
+          this.posterTemplateIndex = 0
+        }
+      } catch (e) {
+        this.posterTemplates = []
+      }
     },
     async createQr() {
       if (!this.amount) {
@@ -249,82 +308,78 @@ export default {
     },
     async saveQr() {
       if (!this.payUrl) return
-      const that = this
-      const src = this.qrDisplaySrc
-      if (src) {
-        if (src.startsWith('data:')) {
-          try {
-            const fs = uni.getFileSystemManager()
-            const base64 = src.replace(/^data:image\/\w+;base64,/, '')
-            let basePath = ''
-            if (typeof wx !== 'undefined' && wx.env && wx.env.USER_DATA_PATH) {
-              basePath = wx.env.USER_DATA_PATH
-            } else if (typeof plus !== 'undefined' && plus.io) {
-              basePath = plus.io.convertLocalFileSystemURL('_doc')
-            }
-            const path = basePath ? basePath + '/qr_' + Date.now() + '.png' : ''
-            if (!path) {
-              uni.showToast({ title: '当前环境不支持保存', icon: 'none' })
-              return
-            }
-            fs.writeFileSync(path, base64, 'base64')
-            uni.saveImageToPhotosAlbum({
-              filePath: path,
-              success: () => { uni.showToast({ title: '保存成功', icon: 'success' }) },
-              fail: (err) => {
-                if (err.errMsg && err.errMsg.indexOf('auth') !== -1) {
-                  uni.showToast({ title: '请授权保存到相册', icon: 'none' })
-                } else {
-                  uni.showToast({ title: '保存失败', icon: 'none' })
-                }
-              }
-            })
-          } catch (e) {
-            uni.showToast({ title: '保存失败', icon: 'none' })
-          }
-        } else {
-          uni.saveImageToPhotosAlbum({
-            filePath: src,
-            success: () => { uni.showToast({ title: '保存成功', icon: 'success' }) },
-            fail: (err) => {
-              if (err.errMsg && err.errMsg.indexOf('auth') !== -1) {
-                uni.showToast({ title: '请授权保存到相册', icon: 'none' })
-              } else {
-                uni.showToast({ title: '保存失败', icon: 'none' })
-              }
-            }
-          })
-        }
+      if (!this.qrDisplaySrc) {
+        uni.showToast({ title: '请先生成二维码', icon: 'none' })
         return
       }
-      setTimeout(() => {
-        uni.canvasToTempFilePath({
-          canvasId: 'payQrCode',
-          width: that.qrSizePx,
-          height: that.qrSizePx,
-          success(res) {
-            uni.saveImageToPhotosAlbum({
-              filePath: res.tempFilePath,
-              success: () => { uni.showToast({ title: '保存成功', icon: 'success' }) },
-              fail: (err) => {
-                if (err.errMsg && err.errMsg.indexOf('auth') !== -1) {
-                  uni.showToast({ title: '请授权保存到相册', icon: 'none' })
-                } else {
-                  uni.showToast({ title: '保存失败', icon: 'none' })
-                }
-              }
-            })
+      try {
+        uni.showLoading({ title: '生成中...' })
+        // 调用后端生成带模板的收款码牌海报
+        const templateId = (this.posterTemplates[this.posterTemplateIndex] && this.posterTemplates[this.posterTemplateIndex].id) || 'dianshangma'
+        const res = await this.request('create_poster', {
+          qr_url: this.payUrl,
+          template: templateId,
+          merchant_name: '' // 预留：后面可传入商户名
+        })
+        if (!res || !res.poster_url) {
+          uni.showToast({ title: '生成海报失败', icon: 'none' })
+          return
+        }
+        // 下载到本地，再预览 & 可保存
+        uni.downloadFile({
+          url: res.poster_url,
+          success: (dRes) => {
+            if (dRes.statusCode === 200) {
+              this.posterImage = dRes.tempFilePath
+              this.posterPreviewVisible = true
+            } else {
+              uni.showToast({ title: '下载海报失败', icon: 'none' })
+            }
           },
-          fail: () => { uni.showToast({ title: '导出二维码失败', icon: 'none' }) }
-        }, that)
-      }, 400)
+          fail: () => {
+            uni.showToast({ title: '下载海报失败', icon: 'none' })
+          },
+          complete: () => {
+            uni.hideLoading()
+          }
+        })
+      } catch (e) {
+        uni.hideLoading()
+      }
+    },
+    confirmSavePoster() {
+      if (!this.posterImage) return
+      if (this.savingPoster) return
+      this.savingPoster = true
+      uni.saveImageToPhotosAlbum({
+        filePath: this.posterImage,
+        success: () => {
+          uni.showToast({ title: '保存成功', icon: 'success' })
+          this.posterPreviewVisible = false
+        },
+        fail: (err) => {
+          const msg = err.errMsg || ''
+          if (msg.indexOf('auth') !== -1) {
+            uni.showToast({ title: '请授权保存到相册', icon: 'none' })
+          } else if (msg.indexOf('not yet implemented') !== -1 || msg.indexOf('not support') !== -1) {
+            uni.showToast({ title: '当前运行环境不支持，请在真机或小程序中长按图片保存', icon: 'none', duration: 4000 })
+          } else {
+            uni.showToast({ title: '保存失败', icon: 'none' })
+          }
+        },
+        complete: () => {
+          this.savingPoster = false
+        }
+      })
     },
   },
   onShow() {
     const token = uni.getStorageSync('token')
     if (!token) {
       uni.reLaunch({ url: '/pages/login/login' })
+      return
     }
+    this.loadPosterTemplates()
   }
 }
 </script>
@@ -745,6 +800,65 @@ export default {
 
 .qr-card-expired .qr-tip {
   color: #f56c6c;
+}
+
+/* 海报预览遮罩 */
+.poster-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999;
+}
+
+.poster-dialog {
+  width: 88%;
+  max-width: 720rpx;
+  max-height: 86vh;
+  background: #111111;
+  border-radius: 24rpx;
+  padding: 24rpx 24rpx 32rpx;
+  box-shadow: 0 12rpx 28rpx rgba(0, 0, 0, 0.8);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-y: auto;
+}
+
+.poster-image {
+  width: 100%;
+  border-radius: 18rpx;
+  background: #ffffff;
+}
+
+.poster-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 20rpx;
+  margin-top: 24rpx;
+  width: 100%;
+}
+
+.poster-btn-cancel {
+  background: #333333;
+  color: #f3f3f3;
+}
+
+.poster-btn-save {
+  background: #000000;
+  color: #f3b416;
+}
+
+.poster-tip {
+  margin-top: 16rpx;
+  font-size: 24rpx;
+  color: #e0e0e0;
+  text-align: center;
 }
 </style>
 
