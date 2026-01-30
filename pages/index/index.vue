@@ -4,8 +4,9 @@
     <view class="content-wrapper">
       <!-- 二维码显示区域（顶部，始终显示、固定大小） -->
       <view class="qr-container qr-container-fixed">
-        <view class="qr-card">
-          <image v-if="qrDisplaySrc" :src="qrDisplaySrc" mode="aspectFit" class="qr-image" />
+        <view class="qr-card" :class="{ 'qr-card-expired': qrExpired }">
+          <image v-if="qrDisplaySrc && !qrExpired" :src="qrDisplaySrc" mode="aspectFit" class="qr-image" />
+          <image v-else-if="qrDisplaySrc && qrExpired" :src="qrDisplaySrc" mode="aspectFit" class="qr-image qr-image-expired" />
           <canvas
             v-else-if="payUrl"
             canvas-id="payQrCode"
@@ -16,15 +17,17 @@
           <view v-else class="qr-placeholder">
             <text class="qr-placeholder-text">点击下方「生成二维码」</text>
           </view>
-          <text class="qr-tip">{{ payUrl ? '买家可用支付宝/微信扫码完成付款' : '' }}</text>
+          <text class="qr-tip">{{ qrExpired ? '二维码已过期，请重新生成' : (payUrl ? '买家可用支付宝/微信扫码完成付款' : '') }}</text>
         </view>
       </view>
 
-      <!-- 金额 + 通道 + 按钮 紧凑区 -->
-      <view class="card amount-card compact">
-        <view class="amount-row">
-          <text class="currency-symbol">¥</text>
-          <input class="amount-input" v-model="amount" type="digit" placeholder="0.00" />
+      <!-- 金额输入：与按钮同宽、居中 -->
+      <view class="amount-wrap">
+        <view class="card amount-card compact">
+          <view class="amount-row">
+            <text class="currency-symbol">¥</text>
+            <input class="amount-input" v-model="amount" type="digit" placeholder="0.00" />
+          </view>
         </view>
       </view>
 
@@ -47,32 +50,41 @@
           <text class="btn-icon">📱</text>
           <text class="btn-text">{{ generatingQr ? '生成中...' : '生成二维码' }}</text>
         </button>
-        <button class="btn btn-save" :disabled="!payUrl" @click="saveQr">
+        <button class="btn btn-save" :disabled="!payUrl || qrExpired" @click="saveQr">
           <text class="btn-icon">💾</text>
           <text class="btn-text">保存二维码</text>
         </button>
       </view>
 
-      <!-- 备注 / 分类 / 有效期（可折叠或次要信息） -->
+      <!-- 备注（内置选项 + 自定义）/ 有效期（可自定） -->
       <view class="card info-card compact">
         <view class="info-item">
-          <text class="info-label">收款备注</text>
-          <input class="info-input" v-model="subject" placeholder="选填" />
-        </view>
-        <view class="info-divider"></view>
-        <view class="info-item">
-          <text class="info-label">分类</text>
-          <picker mode="selector" :range="categories" @change="onCategoryChange">
+          <text class="info-label">收款备注： </text>
+          <picker v-if="!subjectIsCustom" mode="selector" :range="subjectOptions" @change="onSubjectPresetChange">
             <view class="info-picker">
-              <text :class="['info-value', !currentCategory && 'placeholder']">{{ currentCategory || '请选择' }}</text>
+              <text :class="['info-value', !subjectDisplay && 'placeholder']">{{ subjectDisplay || '请选择' }}</text>
               <text class="picker-arrow">›</text>
             </view>
           </picker>
+          <view v-else class="info-input-row">
+            <input class="info-input" v-model="subjectCustom" placeholder="输入自定义备注" />
+            <text class="info-link" @click="subjectIsCustom = false">选预设</text>
+          </view>
         </view>
         <view class="info-divider"></view>
         <view class="info-item">
-          <text class="info-label">有效期</text>
-          <text class="info-value">{{ expireLabel }}</text>
+          <text class="info-label">二维码有效期</text>
+          <picker v-if="!expireIsCustom" mode="selector" :range="expireOptionsLabel" @change="onExpirePresetChange">
+            <view class="info-picker">
+              <text class="info-value">{{ expireDisplay }}</text>
+              <text class="picker-arrow">›</text>
+            </view>
+          </picker>
+          <view v-else class="info-input-row">
+            <input class="info-input number" type="number" v-model.number="expireCustomMinutes" placeholder="分钟" @blur="applyExpireCustom" />
+            <text class="info-unit">分钟</text>
+            <text class="info-link" @click="expireIsCustom = false">选预设</text>
+          </view>
         </view>
       </view>
     </view>
@@ -90,10 +102,16 @@ export default {
       subject: '',
       payUrl: '',
       qrDisplaySrc: '',
+      qrExpireAt: 0,
       qrSizePx: 320,
-      expireSeconds: 300,
-      categories: ['商品', '餐饮', '服务'],
-      currentCategory: '',
+      subjectOptions: ['商品', '餐饮', '服务', '自定义'],
+      subjectPresetIndex: 0,
+      subjectIsCustom: false,
+      subjectCustom: '',
+      expirePresetSeconds: [60, 180, 300, 600, 900, 1800],
+      expirePresetIndex: 2,
+      expireIsCustom: false,
+      expireCustomMinutes: 5,
       payTypes: [
         { value: 'alipay', label: '支付宝收款' },
         { value: 'wxpay', label: '微信收款' }
@@ -109,8 +127,30 @@ export default {
     currentPayTypeLabel() {
       return this.payTypes[this.currentPayTypeIndex].label
     },
-    expireLabel() {
-      return Math.floor(this.expireSeconds / 60) + ' 分钟'
+    subjectDisplay() {
+      if (this.subjectIsCustom) return this.subjectCustom || '自定义'
+      return this.subjectOptions[this.subjectPresetIndex]
+    },
+    subject() {
+      if (this.subjectIsCustom) return (this.subjectCustom || '').trim() || '收款'
+      const v = this.subjectOptions[this.subjectPresetIndex]
+      return v === '自定义' ? (this.subjectCustom || '').trim() || '收款' : v
+    },
+    expireOptionsLabel() {
+      const arr = this.expirePresetSeconds.map(s => (s / 60) + '分钟')
+      arr.push('自定义')
+      return arr
+    },
+    expireDisplay() {
+      if (this.expireIsCustom) return this.expireCustomMinutes + '分钟'
+      return (this.expirePresetSeconds[this.expirePresetIndex] / 60) + '分钟'
+    },
+    expireSeconds() {
+      if (this.expireIsCustom) return Math.max(60, Math.min(43200, (this.expireCustomMinutes || 5) * 60))
+      return this.expirePresetSeconds[this.expirePresetIndex]
+    },
+    qrExpired() {
+      return this.qrExpireAt > 0 && Date.now() > this.qrExpireAt
     }
   },
   methods: {
@@ -118,11 +158,29 @@ export default {
     onPayTypeChange(e) {
       this.currentPayTypeIndex = Number(e.detail.value)
     },
-    onCategoryChange(e) {
-      this.currentCategory = this.categories[Number(e.detail.value)]
-      if (this.currentCategory) {
-        this.subject = this.currentCategory
+    onSubjectPresetChange(e) {
+      const idx = Number(e.detail.value)
+      this.subjectPresetIndex = idx
+      if (this.subjectOptions[idx] === '自定义') {
+        this.subjectIsCustom = true
+      } else {
+        this.subjectIsCustom = false
       }
+    },
+    onExpirePresetChange(e) {
+      const idx = Number(e.detail.value)
+      if (idx === this.expirePresetSeconds.length) {
+        this.expireIsCustom = true
+      } else {
+        this.expirePresetIndex = idx
+        this.expireIsCustom = false
+      }
+    },
+    applyExpireCustom() {
+      let m = this.expireCustomMinutes
+      if (m < 1) m = 1
+      if (m > 720) m = 720
+      this.expireCustomMinutes = m
     },
     async createQr() {
       if (!this.amount) {
@@ -144,6 +202,7 @@ export default {
           return
         }
         this.payUrl = url
+        this.qrExpireAt = (data.expire_time || 0) * 1000
         if (data.qr_image) {
           this.qrDisplaySrc = data.qr_image
         } else {
@@ -292,8 +351,17 @@ export default {
   margin-bottom: 16rpx;
 }
 
-.amount-card.compact {
-  margin-top: 48rpx;
+.amount-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 32rpx;
+  margin-bottom: 0;
+}
+
+.amount-wrap .card.amount-card.compact {
+  width: 100%;
+  max-width: 640rpx;
+  margin-top: 0;
 }
 
 .channel-wrap {
@@ -417,6 +485,36 @@ export default {
   margin: 0 24rpx;
 }
 
+.info-input-row {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+}
+
+.info-input-row .info-input {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.info-input-row .info-input.number {
+  width: 120rpx;
+  flex: none;
+  text-align: center;
+}
+
+.info-unit {
+  font-size: 28rpx;
+  color: #606266;
+}
+
+.info-link {
+  font-size: 26rpx;
+  color: #409eff;
+  flex-shrink: 0;
+}
+
 .action-buttons {
   display: flex;
   gap: 24rpx;
@@ -524,6 +622,15 @@ export default {
   color: #909399;
   text-align: center;
   min-height: 36rpx;
+}
+
+.qr-card-expired .qr-image-expired {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+
+.qr-card-expired .qr-tip {
+  color: #f56c6c;
 }
 </style>
 
