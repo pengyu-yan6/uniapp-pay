@@ -551,6 +551,8 @@ try {
             $type = $_POST['type'] ?? 'alipay'; // alipay / wxpay
             $subject = $_POST['subject'] ?? '收款';
             $expire_seconds = intval($_POST['expire_seconds'] ?? 300);
+            // 有效期限制：expire_time 会传给支付平台，支付平台会在订单过期后拒绝支付请求
+            // 前端也会根据返回的 expire_time 显示过期状态，但最终的有效性由支付平台控制
 
             if ($money <= 0) json_response([], 1, '金额必须大于0');
             if (!in_array($type, ['alipay', 'wxpay'])) {

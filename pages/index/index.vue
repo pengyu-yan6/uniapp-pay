@@ -99,7 +99,6 @@ export default {
   data() {
     return {
       amount: '',
-      subject: '',
       payUrl: '',
       qrDisplaySrc: '',
       qrExpireAt: 0,
@@ -358,10 +357,39 @@ export default {
   margin-bottom: 0;
 }
 
+.amount-wrap {
+  display: flex;
+  justify-content: center;
+}
+
 .amount-wrap .card.amount-card.compact {
-  width: 100%;
-  max-width: 640rpx;
+  width: 80%;
+  max-width: 600rpx;
   margin-top: 0;
+  flex-shrink: 0;
+  border: 3rpx solid #FFD700;
+  border-radius: 40rpx;
+  background: linear-gradient(145deg, #ffffff 0%, #f8f9fa 100%);
+  box-shadow: 
+    0 8rpx 16rpx rgba(0, 0, 0, 0.1),
+    0 4rpx 8rpx rgba(255, 215, 0, 0.2),
+    inset 0 2rpx 4rpx rgba(255, 255, 255, 0.9),
+    inset 0 -2rpx 4rpx rgba(0, 0, 0, 0.05);
+  position: relative;
+}
+
+.amount-wrap .card.amount-card.compact::before {
+  content: '';
+  position: absolute;
+  top: -3rpx;
+  left: -3rpx;
+  right: -3rpx;
+  bottom: -3rpx;
+  border-radius: 40rpx;
+  background: linear-gradient(135deg, #FFD700 0%, #FFA500 50%, #FFD700 100%);
+  z-index: -1;
+  opacity: 0.3;
+  filter: blur(4rpx);
 }
 
 .channel-wrap {
@@ -418,6 +446,8 @@ export default {
 .amount-card .amount-row {
   display: flex;
   align-items: center;
+  position: relative;
+  z-index: 1;
 }
 
 .currency-symbol {
@@ -432,6 +462,9 @@ export default {
   font-size: 44rpx;
   font-weight: 600;
   color: #303133;
+  background: transparent;
+  border: none;
+  outline: none;
 }
 
 .info-card.compact {
