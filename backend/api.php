@@ -121,6 +121,24 @@ function json_response($data = [], $code = 0, $msg = 'ok') {
     exit;
 }
 
+/**
+ * 获取请求端 IP（支付平台 api/pay/create 要求必传 clientip）
+ */
+function get_client_ip() {
+    if (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+        $ips = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
+        $ip = trim($ips[0]);
+        if ($ip !== '') return $ip;
+    }
+    if (!empty($_SERVER['HTTP_X_REAL_IP'])) {
+        return trim($_SERVER['HTTP_X_REAL_IP']);
+    }
+    if (!empty($_SERVER['REMOTE_ADDR'])) {
+        return $_SERVER['REMOTE_ADDR'];
+    }
+    return '127.0.0.1';
+}
+
 function get_pdo() {
     static $pdo = null;
     if ($pdo) return $pdo;
@@ -556,12 +574,14 @@ try {
 
             $epay = new EpayCore($customConfig);
 
-            $out_trade_no = 'U' . $uid . 'T' . time();
+            // 唯一商户订单号，避免同一秒内多次点击重复
+            $out_trade_no = 'U' . $uid . 'T' . time() . substr(str_shuffle('0123456789'), 0, 6);
             $params = [
                 'type' => $type,
                 'out_trade_no' => $out_trade_no,
                 'name' => $subject,
                 'money' => $money,
+                'clientip' => get_client_ip(),
                 'notify_url' => env('IKUNPAY_NOTIFY_URL', env('IKUNPAY_API_BASE') . 'SDK/notify_url.php'),
                 'return_url' => env('IKUNPAY_RETURN_URL', env('IKUNPAY_API_BASE')),
                 'expire_time' => time() + $expire_seconds,
@@ -570,24 +590,54 @@ try {
             // 使用 API 接口统一下单
             $result = $epay->apiPay($params);
 
-            // 保存账单记录
+            // 保存账单记录（若 trade_no 已存在则忽略，避免重复点击导致唯一键冲突）
             if (isset($result['trade_no'])) {
-                $stmt = $pdo->prepare('INSERT INTO bills (user_id, trade_no, out_trade_no, type, amount, status, subject) VALUES (?,?,?,?,?,?,?)');
-                $stmt->execute([
-                    $uid,
-                    $result['trade_no'],
-                    $out_trade_no,
-                    $type,
-                    $money,
-                    0,
-                    $subject,
-                ]);
+                try {
+                    $stmt = $pdo->prepare('INSERT INTO bills (user_id, trade_no, out_trade_no, type, amount, status, subject) VALUES (?,?,?,?,?,?,?)');
+                    $stmt->execute([
+                        $uid,
+                        $result['trade_no'],
+                        $out_trade_no,
+                        $type,
+                        $money,
+                        0,
+                        $subject,
+                    ]);
+                } catch (PDOException $e) {
+                    if (strpos($e->getMessage(), '1062') === false) throw $e;
+                    // 1062 为重复键，忽略，直接返回结果
+                }
+            }
+
+            // 支付平台返回 pay_type + pay_info（二维码/跳转链接），无 qr_url 字段时用 pay_info
+            $payInfo = $result['pay_info'] ?? null;
+            $qrUrl = $result['qr_url'] ?? $result['qrcode'] ?? $payInfo;
+            $payUrl = $result['pay_url'] ?? $result['payurl'] ?? $payInfo;
+
+            // 后端生成二维码图片（base64），供前端直接 <image :src="qr_image"> 显示，避免 canvas 被清空
+            $qr_image = null;
+            if ($payUrl) {
+                $qrApiUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=' . rawurlencode($payUrl);
+                $imgBin = @file_get_contents($qrApiUrl);
+                if (($imgBin === false || strlen($imgBin) === 0) && function_exists('curl_init')) {
+                    $ch = curl_init($qrApiUrl);
+                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+                    $imgBin = curl_exec($ch);
+                    curl_close($ch);
+                }
+                if ($imgBin !== false && strlen($imgBin) > 0) {
+                    $qr_image = 'data:image/png;base64,' . base64_encode($imgBin);
+                }
             }
 
             json_response([
                 'trade_no' => $result['trade_no'] ?? null,
-                'pay_url' => $result['pay_url'] ?? null,
-                'qr_url' => $result['qr_url'] ?? null,
+                'pay_url' => $payUrl,
+                'qr_url' => $qrUrl,
+                'qr_image' => $qr_image,
+                'pay_type' => $result['pay_type'] ?? null,
                 'out_trade_no' => $out_trade_no,
                 'expire_time' => $params['expire_time'],
             ]);

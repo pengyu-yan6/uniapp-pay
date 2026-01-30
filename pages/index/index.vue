@@ -2,6 +2,22 @@
   <view class="container">
     <!-- 主要内容区域 -->
     <view class="content-wrapper">
+      <!-- 二维码显示区域（顶部） -->
+      <view v-if="payUrl" class="qr-container qr-container-top">
+        <view class="qr-card">
+          <image v-if="qrDisplaySrc" :src="qrDisplaySrc" mode="aspectFit" class="qr-image" />
+          <template v-else>
+            <canvas
+              canvas-id="payQrCode"
+              id="payQrCode"
+              class="qr-canvas"
+              :style="{ width: qrSize + 'px', height: qrSize + 'px' }"
+            />
+          </template>
+          <text class="qr-tip">买家可用支付宝/微信扫码完成付款</text>
+        </view>
+      </view>
+
       <!-- 金额输入卡片 -->
       <view class="card amount-card">
         <view class="card-label">收款金额</view>
@@ -53,22 +69,14 @@
 
       <!-- 操作按钮 -->
       <view class="action-buttons">
-        <button class="btn btn-generate" @click="createQr">
+        <button class="btn btn-generate" :disabled="generatingQr" @click="createQr">
           <text class="btn-icon">📱</text>
-          <text class="btn-text">生成二维码</text>
+          <text class="btn-text">{{ generatingQr ? '生成中...' : '生成二维码' }}</text>
         </button>
-        <button class="btn btn-save" :disabled="!qrUrl" @click="saveQr">
+        <button class="btn btn-save" :disabled="!payUrl" @click="saveQr">
           <text class="btn-icon">💾</text>
           <text class="btn-text">保存二维码</text>
         </button>
-      </view>
-
-      <!-- 二维码显示区域 -->
-      <view v-if="qrUrl" class="qr-container">
-        <view class="qr-card">
-          <image :src="qrUrl" mode="aspectFit" class="qr-image" />
-          <text class="qr-tip">买家可用支付宝/微信扫码完成付款</text>
-        </view>
       </view>
     </view>
   </view>
@@ -76,13 +84,16 @@
 
 <script>
 import { request } from '@/utils/request.js'
+import UQRCode from 'uqrcodejs'
 
 export default {
   data() {
     return {
       amount: '',
       subject: '',
-      qrUrl: '',
+      payUrl: '',
+      qrDisplaySrc: '',
+      qrSize: 400,
       expireSeconds: 300,
       categories: ['商品', '餐饮', '服务'],
       currentCategory: '',
@@ -90,7 +101,8 @@ export default {
         { value: 'alipay', label: '支付宝收款' },
         { value: 'wxpay', label: '微信收款' }
       ],
-      currentPayTypeIndex: 0
+      currentPayTypeIndex: 0,
+      generatingQr: false
     }
   },
   computed: {
@@ -120,6 +132,8 @@ export default {
         uni.showToast({ title: '请输入金额', icon: 'none' })
         return
       }
+      if (this.generatingQr) return
+      this.generatingQr = true
       try {
         const data = await this.request('create_qr', {
           type: this.currentPayType,
@@ -127,24 +141,124 @@ export default {
           subject: this.subject || '收款',
           expire_seconds: this.expireSeconds
         })
-        this.qrUrl = data.qr_url || data.pay_url
-      } catch (e) {}
+        const url = data.qr_url || data.pay_url
+        if (!url) {
+          uni.showToast({ title: '未获取到二维码链接', icon: 'none' })
+          return
+        }
+        this.payUrl = url
+        if (data.qr_image) {
+          this.qrDisplaySrc = data.qr_image
+        } else {
+          this.qrDisplaySrc = ''
+          this.$nextTick(() => {
+            this.drawQrCanvas()
+          })
+        }
+      } catch (e) {
+        // 错误已在 request 中提示
+      } finally {
+        this.generatingQr = false
+      }
+    },
+    drawQrCanvas() {
+      if (!this.payUrl) return
+      const that = this
+      const qr = new UQRCode()
+      qr.data = this.payUrl
+      qr.size = this.qrSize
+      qr.make()
+      const ctx = uni.createCanvasContext('payQrCode', this)
+      qr.canvasContext = ctx
+      qr.drawCanvas().then(() => {
+        ctx.draw(false, () => {
+          setTimeout(() => {
+            uni.canvasToTempFilePath({
+              canvasId: 'payQrCode',
+              width: that.qrSize,
+              height: that.qrSize,
+              success(res) {
+                that.qrDisplaySrc = res.tempFilePath
+              },
+              fail(err) {
+                console.error('canvasToTempFilePath fail', err)
+              }
+            }, that)
+          }, 350)
+        })
+      }).catch(() => {})
     },
     async saveQr() {
-      if (!this.qrUrl) return
-      uni.downloadFile({
-        url: this.qrUrl,
-        success: (res) => {
-          if (res.statusCode === 200) {
+      if (!this.payUrl) return
+      const that = this
+      const src = this.qrDisplaySrc
+      if (src) {
+        if (src.startsWith('data:')) {
+          try {
+            const fs = uni.getFileSystemManager()
+            const base64 = src.replace(/^data:image\/\w+;base64,/, '')
+            let basePath = ''
+            if (typeof wx !== 'undefined' && wx.env && wx.env.USER_DATA_PATH) {
+              basePath = wx.env.USER_DATA_PATH
+            } else if (typeof plus !== 'undefined' && plus.io) {
+              basePath = plus.io.convertLocalFileSystemURL('_doc')
+            }
+            const path = basePath ? basePath + '/qr_' + Date.now() + '.png' : ''
+            if (!path) {
+              uni.showToast({ title: '当前环境不支持保存', icon: 'none' })
+              return
+            }
+            fs.writeFileSync(path, base64, 'base64')
             uni.saveImageToPhotosAlbum({
-              filePath: res.tempFilePath,
-              success: () => {
-                uni.showToast({ title: '保存成功', icon: 'success' })
+              filePath: path,
+              success: () => { uni.showToast({ title: '保存成功', icon: 'success' }) },
+              fail: (err) => {
+                if (err.errMsg && err.errMsg.indexOf('auth') !== -1) {
+                  uni.showToast({ title: '请授权保存到相册', icon: 'none' })
+                } else {
+                  uni.showToast({ title: '保存失败', icon: 'none' })
+                }
               }
             })
+          } catch (e) {
+            uni.showToast({ title: '保存失败', icon: 'none' })
           }
+        } else {
+          uni.saveImageToPhotosAlbum({
+            filePath: src,
+            success: () => { uni.showToast({ title: '保存成功', icon: 'success' }) },
+            fail: (err) => {
+              if (err.errMsg && err.errMsg.indexOf('auth') !== -1) {
+                uni.showToast({ title: '请授权保存到相册', icon: 'none' })
+              } else {
+                uni.showToast({ title: '保存失败', icon: 'none' })
+              }
+            }
+          })
         }
-      })
+        return
+      }
+      setTimeout(() => {
+        uni.canvasToTempFilePath({
+          canvasId: 'payQrCode',
+          width: that.qrSize,
+          height: that.qrSize,
+          success(res) {
+            uni.saveImageToPhotosAlbum({
+              filePath: res.tempFilePath,
+              success: () => { uni.showToast({ title: '保存成功', icon: 'success' }) },
+              fail: (err) => {
+                if (err.errMsg && err.errMsg.indexOf('auth') !== -1) {
+                  uni.showToast({ title: '请授权保存到相册', icon: 'none' })
+                } else {
+                  uni.showToast({ title: '保存失败', icon: 'none' })
+                }
+              }
+            })
+          },
+          fail: () => { uni.showToast({ title: '导出二维码失败', icon: 'none' }) }
+        }, that)
+      }, 400)
     },
   },
   onShow() {
@@ -335,6 +449,12 @@ export default {
   color: #ffffff;
 }
 
+.btn-generate[disabled] {
+  background: #a0cfff;
+  color: #ffffff;
+  opacity: 0.85;
+}
+
 .btn-save {
   background: linear-gradient(135deg, #67c23a 0%, #85ce61 100%);
   color: #ffffff;
@@ -358,6 +478,11 @@ export default {
   margin-top: 48rpx;
 }
 
+.qr-container-top {
+  margin-top: 0;
+  margin-bottom: 32rpx;
+}
+
 .qr-card {
   background: #ffffff;
   border-radius: 24rpx;
@@ -366,6 +491,11 @@ export default {
   flex-direction: column;
   align-items: center;
   box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.1);
+}
+
+.qr-canvas {
+  display: block;
+  border-radius: 16rpx;
 }
 
 .qr-image {

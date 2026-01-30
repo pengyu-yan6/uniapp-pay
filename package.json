@@ -7,5 +7,8 @@
   },
   "devDependencies": {
     "jimp": "^0.22.12"
+  },
+  "dependencies": {
+    "uqrcodejs": "^4.0.7"
   }
 }
