@@ -39,7 +39,11 @@
             :class="['channel-option', currentPayTypeIndex === idx && 'channel-option-active']"
             @click="currentPayTypeIndex = idx"
           >
-            <text class="channel-option-icon">{{ item.value === 'alipay' ? '💙' : '💚' }}</text>
+            <image
+              class="channel-option-icon"
+              :src="item.value === 'alipay' ? '/static/alipay.svg' : '/static/wxpay.svg'"
+              mode="aspectFit"
+            />
             <text class="channel-option-text">{{ item.label }}</text>
           </view>
         </view>
@@ -47,11 +51,11 @@
 
       <view class="action-buttons compact">
         <button class="btn btn-generate" :disabled="generatingQr" @click="createQr">
-          <text class="btn-icon">📱</text>
+          <text class="btn-icon"></text>
           <text class="btn-text">{{ generatingQr ? '生成中...' : '生成二维码' }}</text>
         </button>
         <button class="btn btn-save" :disabled="!payUrl || qrExpired" @click="saveQr">
-          <text class="btn-icon">💾</text>
+          <text class="btn-icon"></text>
           <text class="btn-text">保存二维码</text>
         </button>
       </view>
@@ -328,7 +332,9 @@ export default {
 <style>
 .container {
   min-height: 100vh;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  /* 与金色二维码面板协调的香槟金背景 */
+  background: radial-gradient(circle at 20% 10%, rgba(255, 246, 204, 0.95) 0%, rgba(255, 216, 106, 0.65) 38%, rgba(243, 180, 22, 0.35) 70%, rgba(120, 75, 0, 0.18) 100%),
+    linear-gradient(180deg, #fff9e6 0%, #f7d98a 45%, #d6a232 100%);
   padding-bottom: 120rpx;
   position: relative;
 }
@@ -406,11 +412,14 @@ export default {
 .channel-segmented {
   display: flex;
   flex-direction: row;
-  background: rgba(255, 255, 255, 0.95);
-  border-radius: 40rpx;
-  padding: 8rpx;
-  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.08);
+  background: rgba(0, 0, 0, 0.92);
+  border-radius: 46rpx;
+  padding: 10rpx;
+  box-shadow:
+    0 10rpx 22rpx rgba(0, 0, 0, 0.6),
+    0 4rpx 10rpx rgba(255, 215, 0, 0.25);
   width: 100%;
+  border: 3rpx solid rgba(179, 124, 0, 0.9);
 }
 
 .channel-option {
@@ -422,25 +431,30 @@ export default {
   padding: 16rpx 20rpx;
   border-radius: 32rpx;
   transition: all 0.25s ease;
+  background: transparent;
 }
 
 .channel-option-active {
-  background: linear-gradient(135deg, #409eff 0%, #66b1ff 100%);
-  box-shadow: 0 4rpx 12rpx rgba(64, 158, 255, 0.35);
+  background: linear-gradient(145deg, #333333 0%, #111111 60%, #000000 100%);
+  box-shadow:
+    0 8rpx 18rpx rgba(0, 0, 0, 0.7),
+    inset 0 2rpx 0 rgba(255, 255, 255, 0.25);
 }
 
 .channel-option-icon {
-  font-size: 32rpx;
+  width: 40rpx;
+  height: 40rpx;
 }
 
 .channel-option-text {
   font-size: 28rpx;
   font-weight: 600;
-  color: #606266;
+  color: #f3b416;
+  text-shadow: 0 2rpx 4rpx rgba(0, 0, 0, 0.6);
 }
 
 .channel-option-active .channel-option-text {
-  color: #ffffff;
+  color: #ffeaa0;
 }
 
 .amount-card .amount-row {
@@ -564,26 +578,47 @@ export default {
 .btn {
   flex: 1;
   height: 88rpx;
-  border-radius: 44rpx;
+  border-radius: 52rpx;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 12rpx;
-  border: none;
+  /* 金色描边 + 3D */
+  border: 3rpx solid rgba(179, 124, 0, 0.85);
   font-size: 32rpx;
   font-weight: 600;
-  box-shadow: 0 8rpx 20rpx rgba(0, 0, 0, 0.15);
+  box-shadow:
+    0 12rpx 22rpx rgba(0, 0, 0, 0.18),
+    0 6rpx 12rpx rgba(255, 215, 0, 0.20),
+    inset 0 2rpx 0 rgba(255, 255, 255, 0.35),
+    inset 0 -6rpx 10rpx rgba(0, 0, 0, 0.12);
+  position: relative;
+  overflow: hidden;
+}
+
+.btn::after {
+  /* 顶部高光，增强立体感 */
+  content: '';
+  position: absolute;
+  left: -10%;
+  top: -50%;
+  width: 120%;
+  height: 80%;
+  background: radial-gradient(circle at 30% 40%, rgba(255,255,255,0.45) 0%, rgba(255,255,255,0) 60%);
+  transform: rotate(-6deg);
+  pointer-events: none;
 }
 
 .btn-generate {
-  background: linear-gradient(135deg, #409eff 0%, #66b1ff 100%);
-  color: #ffffff;
+  background: #000000;
+  color: #f3b416;
 }
 
 .btn-generate[disabled] {
-  background: #a0cfff;
-  color: #ffffff;
-  opacity: 0.85;
+  background: #222222;
+  color: rgba(243, 180, 22, 0.6);
+  opacity: 0.9;
+  border-color: rgba(179, 124, 0, 0.35);
 }
 
 .btn-save {
@@ -594,7 +629,12 @@ export default {
 .btn-save[disabled] {
   background: #e4e7ed;
   color: #c0c4cc;
+  border-color: rgba(179, 124, 0, 0.25);
   box-shadow: none;
+}
+
+.btn[disabled]::after {
+  opacity: 0.25;
 }
 
 .btn-icon {
