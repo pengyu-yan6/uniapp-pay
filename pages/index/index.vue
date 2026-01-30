@@ -4,7 +4,7 @@
     <view class="content-wrapper">
       <!-- 二维码显示区域（顶部，始终显示、固定大小） -->
       <view class="qr-container qr-container-fixed">
-        <view class="qr-card" :class="{ 'qr-card-expired': qrExpired }">
+        <view class="qr-card" :class="{ 'qr-card-expired': qrExpired, 'qr-card-paid': qrPaid }">
           <image v-if="qrDisplaySrc && !qrExpired" :src="qrDisplaySrc" mode="aspectFit" class="qr-image" />
           <image v-else-if="qrDisplaySrc && qrExpired" :src="qrDisplaySrc" mode="aspectFit" class="qr-image qr-image-expired" />
           <canvas
@@ -17,7 +17,12 @@
           <view v-else class="qr-placeholder">
             <text class="qr-placeholder-text">点击下方「生成二维码」</text>
           </view>
-          <text class="qr-tip">{{ qrExpired ? '二维码已过期，请重新生成' : (payUrl ? '买家可用支付宝/微信扫码完成付款' : '') }}</text>
+          <!-- 支付成功状态：绿色勾 + 买家已支付 -->
+          <view v-if="qrPaid" class="qr-paid-overlay">
+            <view class="qr-paid-icon">✓</view>
+            <text class="qr-paid-text">买家已支付</text>
+          </view>
+          <text class="qr-tip">{{ qrPaid ? '本单已收款' : (qrExpired ? '二维码已过期，请重新生成' : (payUrl ? '买家可用支付宝/微信扫码完成付款' : '')) }}</text>
         </view>
       </view>
 
@@ -149,7 +154,7 @@ export default {
       posterImage: '',
       posterPreviewVisible: false,
       savingPoster: false,
-      subjectOptions: ['商品', '餐饮', '服务', '自定义'],
+      subjectOptions: ['商品购买', '技术服务费','餐饮', '商城线下收银','自定义'],
       subjectPresetIndex: 0,
       subjectIsCustom: false,
       subjectCustom: '',
@@ -164,7 +169,11 @@ export default {
       currentPayTypeIndex: 0,
       generatingQr: false,
       posterTemplates: [],
-      posterTemplateIndex: 0
+      posterTemplateIndex: 0,
+      currentTradeNo: '',       // 当前二维码对应订单号，用于到期后关闭订单
+      closeOrderTimer: null,    // 到期自动关闭订单的定时器
+      qrPaid: false,            // 当前二维码是否已支付（用于显示买家已支付状态）
+      pollOrderTimer: null      // 轮询订单状态的定时器
     }
   },
   computed: {
@@ -229,6 +238,35 @@ export default {
       if (m > 720) m = 720
       this.expireCustomMinutes = m
     },
+    stopPollOrder() {
+      if (this.pollOrderTimer) {
+        clearInterval(this.pollOrderTimer)
+        this.pollOrderTimer = null
+      }
+    },
+    startPollOrder() {
+      this.stopPollOrder()
+      if (!this.currentTradeNo || this.qrExpired) return
+      const poll = async () => {
+        if (this.qrPaid || this.qrExpired) {
+          this.stopPollOrder()
+          return
+        }
+        try {
+          const res = await this.request('query_order', { trade_no: this.currentTradeNo })
+          const bill = res && res.bill
+          if (bill && (bill.status === 1 || (res.platform && res.platform.status === 1))) {
+            this.qrPaid = true
+            this.stopPollOrder()
+            uni.showToast({ title: '买家已支付', icon: 'success' })
+          }
+        } catch (e) {
+          // 忽略单次查询失败，继续轮询
+        }
+      }
+      poll()
+      this.pollOrderTimer = setInterval(poll, 2500)
+    },
     onPosterTemplateChange(e) {
       this.posterTemplateIndex = Number(e.detail.value)
     },
@@ -264,7 +302,9 @@ export default {
           return
         }
         this.payUrl = url
+        this.qrPaid = false
         this.qrExpireAt = (data.expire_time || 0) * 1000
+        this.stopPollOrder()
         if (data.qr_image) {
           this.qrDisplaySrc = data.qr_image
         } else {
@@ -272,6 +312,18 @@ export default {
           this.$nextTick(() => {
             this.drawQrCanvas()
           })
+        }
+        // 到期后在支付网关关闭订单，使扫码无法再付款（网关可能不自动过期，需主动关单）
+        if (this.closeOrderTimer) clearTimeout(this.closeOrderTimer)
+        this.currentTradeNo = data.trade_no || ''
+        if (this.currentTradeNo) {
+          const ms = this.expireSeconds * 1000
+          this.closeOrderTimer = setTimeout(() => {
+            this.stopPollOrder()
+            this.request('close_order', { trade_no: this.currentTradeNo }).catch(() => {})
+            this.closeOrderTimer = null
+          }, ms)
+          this.startPollOrder()
         }
       } catch (e) {
         // 错误已在 request 中提示
@@ -380,6 +432,13 @@ export default {
       return
     }
     this.loadPosterTemplates()
+  },
+  onUnload() {
+    this.stopPollOrder()
+    if (this.closeOrderTimer) {
+      clearTimeout(this.closeOrderTimer)
+      this.closeOrderTimer = null
+    }
   }
 }
 </script>
@@ -800,6 +859,46 @@ export default {
 
 .qr-card-expired .qr-tip {
   color: #f56c6c;
+}
+
+/* 支付成功状态：绿色勾 + 买家已支付 */
+.qr-card-paid .qr-image,
+.qr-card-paid .qr-canvas {
+  opacity: 0.85;
+}
+.qr-paid-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.75);
+  border-radius: 24rpx;
+}
+.qr-paid-icon {
+  width: 88rpx;
+  height: 88rpx;
+  line-height: 88rpx;
+  text-align: center;
+  font-size: 56rpx;
+  font-weight: bold;
+  color: #fff;
+  background: #67c23a;
+  border-radius: 50%;
+  margin-bottom: 16rpx;
+  box-shadow: 0 4rpx 12rpx rgba(103, 194, 58, 0.4);
+}
+.qr-paid-text {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #67c23a;
+}
+.qr-card-paid .qr-tip {
+  color: #67c23a;
 }
 
 /* 海报预览遮罩 */

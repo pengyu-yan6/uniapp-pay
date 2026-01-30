@@ -125,6 +125,20 @@ function json_response($data = [], $code = 0, $msg = 'ok') {
 }
 
 /**
+ * 支付回调地址：优先 .env 的 IKUNPAY_NOTIFY_URL，未配置时用当前 api.php 的完整 URL（平台要求不能为空）
+ */
+function notify_url_default() {
+    $url = env('IKUNPAY_NOTIFY_URL', '');
+    if ($url !== '' && $url !== null) {
+        return rtrim($url, '?&');
+    }
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $path = $_SERVER['SCRIPT_NAME'] ?? '/backend/api.php';
+    return $scheme . '://' . $host . $path;
+}
+
+/**
  * 获取请求端 IP（支付平台 api/pay/create 要求必传 clientip）
  */
 function get_client_ip() {
@@ -416,6 +430,50 @@ function verify_sms_code($mobile, $scene, $code) {
 
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
 
+// 支付平台异步回调（notify_url）：平台会 GET/POST 过来 out_trade_no、trade_no、trade_status、sign 等，需返回纯文本 success/fail
+if (!empty($_REQUEST['out_trade_no']) && !empty($_REQUEST['trade_no']) && !empty($_REQUEST['sign']) && isset($_REQUEST['trade_status'])) {
+    header('Content-Type: text/plain; charset=utf-8');
+    $out_trade_no = trim($_REQUEST['out_trade_no']);
+    $trade_no = trim($_REQUEST['trade_no']);
+    $trade_status = $_REQUEST['trade_status'];
+    $pdo = get_pdo();
+    $stmt = $pdo->prepare('SELECT * FROM bills WHERE out_trade_no = ? LIMIT 1');
+    $stmt->execute([$out_trade_no]);
+    $bill = $stmt->fetch();
+    if (!$bill) {
+        echo 'fail';
+        exit;
+    }
+    $stmt = $pdo->prepare('SELECT * FROM merchant_configs WHERE user_id = ? LIMIT 1');
+    $stmt->execute([(int)$bill['user_id']]);
+    $cfg = $stmt->fetch();
+    if (!$cfg) {
+        echo 'fail';
+        exit;
+    }
+    $customConfig = [
+        'apiurl' => env('IKUNPAY_API_BASE', 'https://pay.ikunpay.cn/'),
+        'pid' => $cfg['merchant_id'],
+        'platform_public_key' => $cfg['platform_public_key'],
+        'merchant_private_key' => $cfg['merchant_private_key'],
+    ];
+    try {
+        $epay = new EpayCore($customConfig);
+        if (!$epay->verify($_REQUEST)) {
+            echo 'fail';
+            exit;
+        }
+        if ($trade_status === 'TRADE_SUCCESS' && (int)$bill['status'] !== 1) {
+            $stmt = $pdo->prepare('UPDATE bills SET status = 1, paid_at = IFNULL(paid_at, NOW()) WHERE id = ?');
+            $stmt->execute([(int)$bill['id']]);
+        }
+        echo 'success';
+    } catch (Exception $e) {
+        echo 'fail';
+    }
+    exit;
+}
+
 try {
     switch ($action) {
         case 'send_sms':
@@ -554,8 +612,7 @@ try {
             $type = $_POST['type'] ?? 'alipay'; // alipay / wxpay
             $subject = $_POST['subject'] ?? '收款';
             $expire_seconds = intval($_POST['expire_seconds'] ?? 300);
-            // 有效期限制：expire_time 会传给支付平台，支付平台会在订单过期后拒绝支付请求
-            // 前端也会根据返回的 expire_time 显示过期状态，但最终的有效性由支付平台控制
+            // 有效期：expire_time 会传给支付平台（若平台支持则自动过期）；前端在到期后会调用 close_order 关单，确保过期后扫码无法付款
 
             if ($money <= 0) json_response([], 1, '金额必须大于0');
             if (!in_array($type, ['alipay', 'wxpay'])) {
@@ -587,7 +644,8 @@ try {
                 'name' => $subject,
                 'money' => $money,
                 'clientip' => get_client_ip(),
-                'notify_url' => env('IKUNPAY_NOTIFY_URL', env('IKUNPAY_API_BASE') . 'SDK/notify_url.php'),
+                // 支付成功异步回调：未配置时用当前请求的 api.php 地址，平台要求不能为空
+                'notify_url' => notify_url_default(),
                 'return_url' => env('IKUNPAY_RETURN_URL', env('IKUNPAY_API_BASE')),
                 'expire_time' => time() + $expire_seconds,
             ];
@@ -964,15 +1022,22 @@ try {
             ];
             $epay = new EpayCore($customConfig);
 
-            // SDK 未封装“关闭订单”，这里直接调用 execute。若平台不支持会返回错误信息。
-            $result = $epay->execute('api/pay/close', ['trade_no' => $trade_no]);
+            // 调用支付平台关单；若平台/支付宝返回错误（如 invalid-app-auth-token），仍将本地订单标为已关闭，避免前端弹出“服务器异常”
+            $result = null;
+            try {
+                $result = $epay->execute('api/pay/close', ['trade_no' => $trade_no]);
+            } catch (Exception $e) {
+                // 平台或支付宝关单失败（如切换通道后旧订单无法关单），仅记日志，下面仍会更新本地状态
+                error_log('close_order gateway error: ' . $e->getMessage());
+            }
 
-            // 本地标记为已关闭（状态值：2）
+            // 本地标记为已关闭（状态值：2），保证前端“二维码已过期”与本地一致
             $stmt = $pdo->prepare('UPDATE bills SET status = 2 WHERE id = ?');
             $stmt->execute([(int)$bill['id']]);
 
             json_response([
                 'platform' => $result,
+                'msg' => $result !== null ? 'ok' : '订单已过期',
             ]);
             break;
 
