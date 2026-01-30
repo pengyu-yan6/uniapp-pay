@@ -96,7 +96,7 @@
         </view>
         <view class="info-divider"></view>
         <view class="info-item">
-          <text class="info-label">海报模板</text>
+          <text class="info-label">收款码样式</text>
           <picker
             v-if="posterTemplates.length"
             mode="selector"

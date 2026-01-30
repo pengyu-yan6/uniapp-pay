@@ -713,10 +713,11 @@ try {
             }
             $cfg['bg'] = $resolved;
 
-            // 生成二维码小图（仅负责二维码，不包含模板）
-            $qrApiUrl = 'https://api.qrserver.com/v1/create-qr-code/?size='
-                . intval($cfg['qrWidth'] ?? 400) . 'x' . intval($cfg['qrHeight'] ?? 400)
-                . '&data=' . rawurlencode($qrUrl);
+            // 生成二维码（高纠错 H 约 30%，便于中间加 logo 仍可扫）
+            $qrW = intval($cfg['qrWidth'] ?? 400);
+            $qrH = intval($cfg['qrHeight'] ?? 400);
+            $qrApiUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=' . $qrW . 'x' . $qrH
+                . '&ecc=H&data=' . rawurlencode($qrUrl);
             $qrBin = @file_get_contents($qrApiUrl);
             if ($qrBin === false || strlen($qrBin) === 0) {
                 json_response([], 1, '生成二维码失败');
@@ -724,6 +725,39 @@ try {
             $qrImg = @imagecreatefromstring($qrBin);
             if (!$qrImg) {
                 json_response([], 1, '解析二维码图片失败');
+            }
+
+            // 二维码中心叠加 logo（类似支付宝商家码，不影响扫码）
+            $logoFile = isset($cfg['qrLogoFile']) ? trim($cfg['qrLogoFile']) : '';
+            $logoSizePx = isset($cfg['qrLogoSize']) ? intval($cfg['qrLogoSize']) : 0;
+            $logoRatio = isset($cfg['qrLogoRatio']) ? floatval($cfg['qrLogoRatio']) : 0.2;
+            $qrMin = min($qrW, $qrH);
+            if ($logoSizePx > 0) {
+                $box = min($logoSizePx, (int) ($qrMin * 0.3)); // 固定像素，且不超过二维码 30%
+            } else {
+                $box = (int) round($qrMin * $logoRatio);
+            }
+            if ($logoFile !== '' && $box >= 8 && $siteRoot !== null && $siteRoot !== '') {
+                $logoPath = $siteRoot . DIRECTORY_SEPARATOR . 'user' . DIRECTORY_SEPARATOR . 'imgs' . DIRECTORY_SEPARATOR . $logoFile;
+                if (@is_file($logoPath)) {
+                    $logoImg = @imagecreatefrompng($logoPath);
+                    if (!$logoImg) {
+                        $logoImg = @imagecreatefromjpeg($logoPath);
+                    }
+                    if ($logoImg) {
+                        $logoW = imagesx($logoImg);
+                        $logoH = imagesy($logoImg);
+                        if ($logoW > 0 && $logoH > 0) {
+                            $dstX = (int) (($qrW - $box) / 2);
+                            $dstY = (int) (($qrH - $box) / 2);
+                            $margin = max(2, (int) ($box * 0.08));
+                            $white = imagecolorallocate($qrImg, 255, 255, 255);
+                            imagefilledrectangle($qrImg, $dstX - $margin, $dstY - $margin, $dstX + $box + $margin, $dstY + $box + $margin, $white);
+                            imagecopyresampled($qrImg, $logoImg, $dstX, $dstY, 0, 0, $box, $box, $logoW, $logoH);
+                        }
+                        imagedestroy($logoImg);
+                    }
+                }
             }
 
             // 加载模板背景图
