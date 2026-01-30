@@ -1,0 +1,711 @@
+<?php
+/**
+ * 简易后端 API
+ * 功能：
+ * - 用户注册（短信验证）
+ * - 用户登录（密码）
+ * - 获取 & 保存商户配置（商户号、平台公钥、商户私钥、通道勾选）
+ * - 生成收款二维码（基于 EpayCore V2 统一下单）
+ * - 查询商户账单
+ * - 代付发起
+ *
+ * 说明：
+ * - 独立于现有支付系统，只作为 uniapp 的专用后端
+ * - 使用 PDO 连接数据库，配置从 .env 读取
+ * - 短信发送处提供伪实现，实际对接请按阿里云 / 腾讯云官方 SDK 填充
+ */
+
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+/**
+ * 兼容 uniapp 以 JSON 提交的 POST
+ * - uni.request 默认可能以 application/json 发送
+ * - PHP 原生 $_POST 仅解析 x-www-form-urlencoded / multipart
+ */
+$rawBody = file_get_contents('php://input');
+if ($rawBody) {
+    $jsonBody = json_decode($rawBody, true);
+    if (is_array($jsonBody)) {
+        foreach ($jsonBody as $k => $v) {
+            if (!isset($_POST[$k])) {
+                $_POST[$k] = $v;
+            }
+        }
+    }
+}
+
+// SDK 路径：如果 backend 和 SDK 在项目根目录同级，使用 ../SDK/
+// 如果 backend 在 uniapp 目录下，使用 ../../SDK/
+require_once __DIR__ . '/../SDK/lib/EpayCore.class.php';
+require_once __DIR__ . '/../SDK/lib/epay.config.php';
+
+// ---------------- 工具函数 ----------------
+
+/**
+ * 加载 .env 文件（不使用 putenv，兼容禁用 putenv 的环境）
+ */
+function load_env($path) {
+    static $envLoaded = false;
+    static $env = [];
+    
+    if ($envLoaded) {
+        return $env;
+    }
+    
+    if (file_exists($path)) {
+        $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        foreach ($lines as $line) {
+            if (strpos(trim($line), '#') === 0) continue;
+            if (!strpos($line, '=')) continue;
+            list($k, $v) = explode('=', $line, 2);
+            $k = trim($k);
+            $v = trim($v);
+            if ($k) {
+                $env[$k] = $v;
+                // 尝试设置到 $_ENV（如果允许）
+                $_ENV[$k] = $v;
+                // 尝试使用 putenv（如果函数存在）
+                if (function_exists('putenv') && getenv($k) === false) {
+                    @putenv("$k=$v");
+                }
+            }
+        }
+    }
+    
+    $envLoaded = true;
+    return $env;
+}
+
+// 加载 .env 文件
+$GLOBALS['_ENV_DATA'] = load_env(__DIR__ . '/.env');
+
+/**
+ * 读取环境变量（兼容多种方式）
+ */
+function env($key, $default = null) {
+    // 方式1：从全局数组读取（最可靠）
+    if (isset($GLOBALS['_ENV_DATA'][$key])) {
+        return $GLOBALS['_ENV_DATA'][$key];
+    }
+    
+    // 方式2：从 $_ENV 读取
+    if (isset($_ENV[$key])) {
+        return $_ENV[$key];
+    }
+    
+    // 方式3：从 getenv 读取（如果 putenv 可用）
+    if (function_exists('getenv')) {
+        $v = getenv($key);
+        if ($v !== false) {
+            return $v;
+        }
+    }
+    
+    return $default;
+}
+
+function json_response($data = [], $code = 0, $msg = 'ok') {
+    echo json_encode([
+        'code' => $code,
+        'msg' => $msg,
+        'data' => $data,
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+function get_pdo() {
+    static $pdo = null;
+    if ($pdo) return $pdo;
+
+    $host = env('DB_HOST', '127.0.0.1');
+    $port = env('DB_PORT', '3306');
+    $db   = env('DB_DATABASE', 'ypay_uniapp');
+    $user = env('DB_USERNAME', 'root');
+    $pass = env('DB_PASSWORD', '');
+
+    $dsn = "mysql:host={$host};port={$port};dbname={$db};charset=utf8mb4";
+    try {
+        $pdo = new PDO($dsn, $user, $pass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+    } catch (Exception $e) {
+        json_response([], -1, '数据库连接失败: ' . $e->getMessage());
+    }
+    return $pdo;
+}
+
+function init_tables() {
+    $pdo = get_pdo();
+
+    // 用户表
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS users (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            mobile VARCHAR(20) NOT NULL UNIQUE,
+            password VARCHAR(255) NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+
+    // 短信验证码表
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS sms_codes (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            mobile VARCHAR(20) NOT NULL,
+            code VARCHAR(10) NOT NULL,
+            scene VARCHAR(20) NOT NULL,
+            expired_at DATETIME NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_mobile_scene (mobile, scene)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+
+    // 商户配置表
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS merchant_configs (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            user_id INT UNSIGNED NOT NULL,
+            merchant_id VARCHAR(64) NOT NULL,
+            platform_public_key TEXT NOT NULL,
+            merchant_private_key TEXT NOT NULL,
+            use_wechat TINYINT(1) DEFAULT 0,
+            use_alipay TINYINT(1) DEFAULT 0,
+            extra JSON NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_user (user_id),
+            CONSTRAINT fk_merchant_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+
+    // 账单表（映射平台订单）
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS bills (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            user_id INT UNSIGNED NOT NULL,
+            trade_no VARCHAR(64) NOT NULL,
+            out_trade_no VARCHAR(64) NOT NULL,
+            type VARCHAR(20) NOT NULL,
+            amount DECIMAL(10,2) NOT NULL,
+            status TINYINT(1) NOT NULL DEFAULT 0,
+            subject VARCHAR(255) NULL,
+            paid_at DATETIME NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_trade (trade_no),
+            INDEX idx_user (user_id),
+            CONSTRAINT fk_bills_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+
+    // 代付记录表
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS payouts (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            user_id INT UNSIGNED NOT NULL,
+            transfer_no VARCHAR(64) NOT NULL,
+            amount DECIMAL(10,2) NOT NULL,
+            account_name VARCHAR(64) NOT NULL,
+            account_no VARCHAR(64) NOT NULL,
+            bank_name VARCHAR(128) NULL,
+            status TINYINT(1) NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_transfer (transfer_no),
+            INDEX idx_user (user_id),
+            CONSTRAINT fk_payouts_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+}
+
+init_tables();
+
+// 简单 token（示例：明文，不推荐生产环境使用）
+function make_token($userId) {
+    $payload = [
+        'uid' => $userId,
+        'ts'  => time(),
+    ];
+    return base64_encode(json_encode($payload));
+}
+
+function parse_token() {
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    if (!$auth) return null;
+    if (stripos($auth, 'Bearer ') === 0) {
+        $auth = substr($auth, 7);
+    }
+    $json = base64_decode($auth);
+    $data = json_decode($json, true);
+    if (!$data || empty($data['uid'])) return null;
+    return (int)$data['uid'];
+}
+
+function require_login() {
+    $uid = parse_token();
+    if (!$uid) {
+        json_response([], 401, '未登录');
+    }
+    return $uid;
+}
+
+// ---------------- 短信相关（阿里云真实发送） ----------------
+
+/**
+ * 调用阿里云短信 API 发送验证码
+ * 参考正确代码实现
+ */
+function aliyun_send_sms($mobile, $code) {
+    // 完全按照参考代码读取环境变量
+    $accessKeyId = env('ALI_SMS_KEY', '');
+    $accessKeySecret = env('ALI_SMS_SECRET', '');
+    $signName = env('ALI_SMS_SIGN', '');
+    $templateCode = env('ALI_SMS_TEMPLATE', '');
+    
+    // 如果参考代码格式没有，尝试兼容旧格式
+    if (!$accessKeyId) $accessKeyId = env('SMS_ACCESS_KEY_ID', '');
+    if (!$accessKeySecret) $accessKeySecret = env('SMS_ACCESS_KEY_SECRET', '');
+    if (!$signName) $signName = env('SMS_SIGN_NAME', '');
+    if (!$templateCode) $templateCode = env('SMS_TEMPLATE_CODE_LOGIN', env('SMS_TEMPLATE_CODE', ''));
+
+    if (!$accessKeyId || !$accessKeySecret || !$signName || !$templateCode) {
+        error_log('SMS Config Missing: KeyId=' . ($accessKeyId ? 'set' : 'empty') . ', Secret=' . ($accessKeySecret ? 'set' : 'empty') . ', Sign=' . ($signName ?: 'empty') . ', Template=' . ($templateCode ?: 'empty'));
+        throw new Exception('短信未配置完整：请在 .env 中配置 ALI_SMS_KEY、ALI_SMS_SECRET、ALI_SMS_SIGN、ALI_SMS_TEMPLATE');
+    }
+    
+    // 记录使用的配置（不输出密钥）
+    error_log('Aliyun SMS Config: KeyId=' . substr($accessKeyId, 0, 10) . '..., Sign=' . $signName . ', Template=' . $templateCode . ', Phone=' . $mobile);
+
+    // 按照参考代码的参数顺序和格式
+    $params = [
+        'Action' => 'SendSms',
+        'RegionId' => 'cn-hangzhou',
+        'PhoneNumbers' => $mobile,
+        'SignName' => $signName,
+        'TemplateCode' => $templateCode,
+        'TemplateParam' => json_encode(['code' => $code], JSON_UNESCAPED_UNICODE),
+        'AccessKeyId' => $accessKeyId,
+        'SignatureMethod' => 'HMAC-SHA1',
+        'SignatureNonce' => bin2hex(random_bytes(8)),
+        'SignatureVersion' => '1.0',
+        'Timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
+        'Format' => 'JSON',
+        'Version' => '2017-05-25'
+    ];
+
+    // 排序参数
+    ksort($params);
+    
+    // 构建查询字符串（参考正确代码）
+    $qs = '';
+    foreach ($params as $k => $v) {
+        $qs .= '&' . rawurlencode($k) . '=' . rawurlencode($v);
+    }
+    
+    // 构建待签名字符串（参考正确代码）
+    $stringToSign = 'GET&%2F&' . rawurlencode(substr($qs, 1));
+    
+    // 计算签名
+    $signature = base64_encode(hash_hmac('sha1', $stringToSign, $accessKeySecret . '&', true));
+    
+    // 构建最终 URL（参考正确代码）
+    $url = 'https://dysmsapi.aliyuncs.com/?' . substr($qs, 1) . '&Signature=' . rawurlencode($signature);
+
+    // 发送请求（参考正确代码）
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+    $response = curl_exec($ch);
+    
+    if ($response === false) {
+        $err = curl_error($ch);
+        curl_close($ch);
+        throw new Exception('短信请求失败: ' . $err);
+    }
+    curl_close($ch);
+    
+    // 解析响应（完全按照参考代码）
+    $result = json_decode($response, true);
+    
+    // 记录请求和响应日志（用于调试）
+    error_log('Aliyun SMS Request URL: ' . $url);
+    error_log('Aliyun SMS Response: ' . $response);
+    
+    // 检查响应（完全按照参考代码）
+    if (!$result || $result['Code'] !== 'OK') {
+        $msg = ($result && isset($result['Message'])) ? $result['Message'] : '短信发送失败';
+        error_log('Aliyun SMS Error: Code=' . ($result['Code'] ?? 'unknown') . ', Message=' . $msg);
+        throw new Exception($msg);
+    }
+    
+    // 发送成功，记录详细信息
+    $requestId = $result['RequestId'] ?? 'unknown';
+    $bizId = $result['BizId'] ?? 'unknown';
+    error_log('Aliyun SMS Success: RequestId=' . $requestId . ', BizId=' . $bizId . ', Phone=' . $mobile);
+    
+    return true;
+}
+
+
+
+function send_sms_code($mobile, $scene) {
+    $code = str_pad(strval(random_int(0, 999999)), 6, '0', STR_PAD_LEFT);
+    $expiredAt = date('Y-m-d H:i:s', time() + 300);
+
+    $pdo = get_pdo();
+    $stmt = $pdo->prepare('INSERT INTO sms_codes (mobile, code, scene, expired_at) VALUES (?,?,?,?)');
+    $stmt->execute([$mobile, $code, $scene, $expiredAt]);
+
+    // 检查是否配置了真实短信（支持两种命名方式）
+    $useRealSms = (bool) (trim(env('ALI_SMS_KEY', '')) || trim(env('SMS_ACCESS_KEY_ID', '')));
+    if ($useRealSms) {
+        try {
+            aliyun_send_sms($mobile, $code);
+            error_log('SMS sent successfully to ' . $mobile);
+            return null; // 真实发送时不返回验证码
+        } catch (Exception $e) {
+            error_log('SMS send failed: ' . $e->getMessage());
+            throw $e;
+        }
+    }
+    return $code; // 未配置短信时测试用返回
+}
+
+function verify_sms_code($mobile, $scene, $code) {
+    $pdo = get_pdo();
+    $stmt = $pdo->prepare('SELECT * FROM sms_codes WHERE mobile = ? AND scene = ? ORDER BY id DESC LIMIT 1');
+    $stmt->execute([$mobile, $scene]);
+    $row = $stmt->fetch();
+    if (!$row) return false;
+    if ($row['code'] !== $code) return false;
+    if (strtotime($row['expired_at']) < time()) return false;
+    return true;
+}
+
+// ---------------- 路由分发 ----------------
+
+$action = $_GET['action'] ?? $_POST['action'] ?? '';
+
+try {
+    switch ($action) {
+        case 'send_sms':
+            $mobile = $_POST['mobile'] ?? '';
+            if (!$mobile) {
+                json_response([], 1, '手机号不能为空');
+                break;
+            }
+            // 验证手机号格式
+            if (!preg_match('/^1[3-9]\d{9}$/', $mobile)) {
+                json_response([], 1, '手机号格式不正确');
+                break;
+            }
+            $scene = $_POST['scene'] ?? 'register'; // register 或 login
+            try {
+                $code = send_sms_code($mobile, $scene);
+                $data = [];
+                if ($code !== null) {
+                    $data['code'] = $code; // 未配置真实短信时测试用
+                }
+                json_response($data);
+            } catch (Exception $e) {
+                error_log('Send SMS Error: ' . $e->getMessage());
+                json_response([], 1, $e->getMessage());
+            }
+            break;
+
+        case 'register':
+            $mobile = $_POST['mobile'] ?? '';
+            $password = $_POST['password'] ?? '';
+            $sms_code = $_POST['sms_code'] ?? '';
+            if (!$mobile || !$password || !$sms_code) {
+                json_response([], 1, '参数不完整');
+            }
+            if (!verify_sms_code($mobile, 'register', $sms_code)) {
+                json_response([], 1, '短信验证码错误或已失效');
+            }
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT id FROM users WHERE mobile = ?');
+            $stmt->execute([$mobile]);
+            if ($stmt->fetch()) {
+                json_response([], 1, '手机号已注册');
+            }
+            $hash = password_hash($password, PASSWORD_BCRYPT);
+            $stmt = $pdo->prepare('INSERT INTO users (mobile, password) VALUES (?, ?)');
+            $stmt->execute([$mobile, $hash]);
+            $userId = (int)$pdo->lastInsertId();
+            $token = make_token($userId);
+            json_response(['token' => $token]);
+            break;
+
+        case 'login':
+            $mobile = $_POST['mobile'] ?? '';
+            $password = $_POST['password'] ?? '';
+            if (!$mobile || !$password) {
+                json_response([], 1, '参数不完整');
+            }
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT * FROM users WHERE mobile = ? LIMIT 1');
+            $stmt->execute([$mobile]);
+            $user = $stmt->fetch();
+            if (!$user || !password_verify($password, $user['password'])) {
+                json_response([], 1, '手机号或密码错误');
+            }
+            $token = make_token((int)$user['id']);
+            json_response(['token' => $token]);
+            break;
+
+        case 'login_by_sms':
+            $mobile = $_POST['mobile'] ?? '';
+            $sms_code = $_POST['sms_code'] ?? '';
+            if (!$mobile || !$sms_code) {
+                json_response([], 1, '参数不完整');
+            }
+            // 验证手机号格式
+            if (!preg_match('/^1[3-9]\d{9}$/', $mobile)) {
+                json_response([], 1, '手机号格式不正确');
+            }
+            // 验证验证码
+            if (!verify_sms_code($mobile, 'login', $sms_code)) {
+                json_response([], 1, '短信验证码错误或已失效');
+            }
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT * FROM users WHERE mobile = ? LIMIT 1');
+            $stmt->execute([$mobile]);
+            $user = $stmt->fetch();
+            if (!$user) {
+                json_response([], 1, '账号不存在，请先注册');
+            }
+            $token = make_token((int)$user['id']);
+            json_response(['token' => $token]);
+            break;
+
+        case 'get_merchant_config':
+            $uid = require_login();
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT merchant_id, platform_public_key, merchant_private_key, use_wechat, use_alipay, extra FROM merchant_configs WHERE user_id = ? LIMIT 1');
+            $stmt->execute([$uid]);
+            $row = $stmt->fetch();
+            if (!$row) {
+                json_response(null, 0, 'success');
+            }
+            json_response($row);
+            break;
+
+        case 'save_merchant_config':
+            $uid = require_login();
+            $merchant_id = $_POST['merchant_id'] ?? '';
+            $platform_public_key = $_POST['platform_public_key'] ?? '';
+            $merchant_private_key = $_POST['merchant_private_key'] ?? '';
+            $use_wechat = isset($_POST['use_wechat']) ? (int)$_POST['use_wechat'] : 0;
+            $use_alipay = isset($_POST['use_alipay']) ? (int)$_POST['use_alipay'] : 0;
+            $extra = $_POST['extra'] ?? null;
+
+            if (!$merchant_id || !$platform_public_key || !$merchant_private_key) {
+                json_response([], 1, '商户信息不完整');
+            }
+
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT id FROM merchant_configs WHERE user_id = ? LIMIT 1');
+            $stmt->execute([$uid]);
+            $exists = $stmt->fetch();
+            if ($exists) {
+                $stmt = $pdo->prepare('UPDATE merchant_configs SET merchant_id = ?, platform_public_key = ?, merchant_private_key = ?, use_wechat = ?, use_alipay = ?, extra = ? WHERE user_id = ?');
+                $stmt->execute([$merchant_id, $platform_public_key, $merchant_private_key, $use_wechat, $use_alipay, $extra, $uid]);
+            } else {
+                $stmt = $pdo->prepare('INSERT INTO merchant_configs (user_id, merchant_id, platform_public_key, merchant_private_key, use_wechat, use_alipay, extra) VALUES (?,?,?,?,?,?,?)');
+                $stmt->execute([$uid, $merchant_id, $platform_public_key, $merchant_private_key, $use_wechat, $use_alipay, $extra]);
+            }
+            json_response(true);
+            break;
+
+        case 'create_qr':
+            $uid = require_login();
+            $money = floatval($_POST['money'] ?? 0);
+            $type = $_POST['type'] ?? 'alipay'; // alipay / wxpay
+            $subject = $_POST['subject'] ?? '收款';
+            $expire_seconds = intval($_POST['expire_seconds'] ?? 300);
+
+            if ($money <= 0) json_response([], 1, '金额必须大于0');
+            if (!in_array($type, ['alipay', 'wxpay'])) {
+                json_response([], 1, '支付方式不支持');
+            }
+
+            $pdo = get_pdo();
+            // 获取商户配置
+            $stmt = $pdo->prepare('SELECT * FROM merchant_configs WHERE user_id = ? LIMIT 1');
+            $stmt->execute([$uid]);
+            $cfg = $stmt->fetch();
+            if (!$cfg) json_response([], 1, '请先在设置中配置商户信息');
+
+            // 使用商户自己的密钥调用 V2 接口
+            $customConfig = [
+                'apiurl' => env('IKUNPAY_API_BASE', 'https://pay.ikunpay.cn/'),
+                'pid' => $cfg['merchant_id'],
+                'platform_public_key' => $cfg['platform_public_key'],
+                'merchant_private_key' => $cfg['merchant_private_key'],
+            ];
+
+            $epay = new EpayCore($customConfig);
+
+            $out_trade_no = 'U' . $uid . 'T' . time();
+            $params = [
+                'type' => $type,
+                'out_trade_no' => $out_trade_no,
+                'name' => $subject,
+                'money' => $money,
+                'notify_url' => env('IKUNPAY_NOTIFY_URL', env('IKUNPAY_API_BASE') . 'SDK/notify_url.php'),
+                'return_url' => env('IKUNPAY_RETURN_URL', env('IKUNPAY_API_BASE')),
+                'expire_time' => time() + $expire_seconds,
+            ];
+
+            // 使用 API 接口统一下单
+            $result = $epay->apiPay($params);
+
+            // 保存账单记录
+            if (isset($result['trade_no'])) {
+                $stmt = $pdo->prepare('INSERT INTO bills (user_id, trade_no, out_trade_no, type, amount, status, subject) VALUES (?,?,?,?,?,?,?)');
+                $stmt->execute([
+                    $uid,
+                    $result['trade_no'],
+                    $out_trade_no,
+                    $type,
+                    $money,
+                    0,
+                    $subject,
+                ]);
+            }
+
+            json_response([
+                'trade_no' => $result['trade_no'] ?? null,
+                'pay_url' => $result['pay_url'] ?? null,
+                'qr_url' => $result['qr_url'] ?? null,
+                'out_trade_no' => $out_trade_no,
+                'expire_time' => $params['expire_time'],
+            ]);
+            break;
+
+        case 'list_bills':
+            $uid = require_login();
+            $page = max(1, intval($_GET['page'] ?? 1));
+            $pageSize = min(50, max(1, intval($_GET['page_size'] ?? 20)));
+            $offset = ($page - 1) * $pageSize;
+            
+            // 筛选条件
+            $startDate = $_GET['start_date'] ?? '';
+            $endDate = $_GET['end_date'] ?? '';
+            $type = $_GET['type'] ?? ''; // alipay / wxpay
+
+            $pdo = get_pdo();
+            $where = ['user_id = ?'];
+            $params = [$uid];
+            
+            if ($startDate) {
+                $where[] = 'DATE(created_at) >= ?';
+                $params[] = $startDate;
+            }
+            if ($endDate) {
+                $where[] = 'DATE(created_at) <= ?';
+                $params[] = $endDate;
+            }
+            if ($type && in_array($type, ['alipay', 'wxpay'])) {
+                $where[] = 'type = ?';
+                $params[] = $type;
+            }
+            
+            $whereClause = implode(' AND ', $where);
+            $sql = "SELECT SQL_CALC_FOUND_ROWS * FROM bills WHERE {$whereClause} ORDER BY id DESC LIMIT ?,?";
+            $params[] = $offset;
+            $params[] = $pageSize;
+            
+            $stmt = $pdo->prepare($sql);
+            foreach ($params as $i => $param) {
+                $stmt->bindValue($i + 1, $param, is_int($param) ? PDO::PARAM_INT : PDO::PARAM_STR);
+            }
+            $stmt->execute();
+            $rows = $stmt->fetchAll();
+            $total = (int)$pdo->query('SELECT FOUND_ROWS() AS t')->fetch()['t'];
+            json_response([
+                'list' => $rows,
+                'total' => $total,
+                'page' => $page,
+                'page_size' => $pageSize,
+            ]);
+            break;
+
+        case 'payout':
+            $uid = require_login();
+            $amount = floatval($_POST['amount'] ?? 0);
+            $payout_type = trim($_POST['type'] ?? 'alipay'); // alipay | bank
+            $account_name = trim($_POST['account_name'] ?? '');
+            $account_no = trim($_POST['account_no'] ?? '');
+            $bank_name = trim($_POST['bank_name'] ?? '');
+
+            if ($amount <= 0 || !$account_name || !$account_no) {
+                json_response([], 1, '参数不完整');
+            }
+            if (!in_array($payout_type, ['alipay', 'bank'], true)) {
+                json_response([], 1, '代付方式仅支持支付宝或银行卡');
+            }
+
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT * FROM merchant_configs WHERE user_id = ? LIMIT 1');
+            $stmt->execute([$uid]);
+            $cfg = $stmt->fetch();
+            if (!$cfg) json_response([], 1, '请先在设置中配置商户信息');
+
+            $customConfig = [
+                'apiurl' => env('IKUNPAY_API_BASE', 'https://pay.ikunpay.cn/'),
+                'pid' => $cfg['merchant_id'],
+                'platform_public_key' => $cfg['platform_public_key'],
+                'merchant_private_key' => $cfg['merchant_private_key'],
+            ];
+            $epay = new EpayCore($customConfig);
+
+            $transfer_no = 'P' . $uid . 'T' . time();
+            // 文档 api/transfer/submit：type, account(收款方账号), name(收款方姓名), money, out_biz_no, remark
+            $params = [
+                'type' => $payout_type,
+                'account' => $account_no,
+                'name' => $account_name,
+                'money' => (string) number_format($amount, 2, '.', ''),
+                'out_biz_no' => $transfer_no,
+            ];
+            if ($payout_type === 'bank' && $bank_name !== '') {
+                $params['remark'] = $bank_name;
+            }
+
+            $result = $epay->execute('api/transfer/submit', $params);
+
+            $stmt = $pdo->prepare('INSERT INTO payouts (user_id, transfer_no, amount, account_name, account_no, bank_name, status) VALUES (?,?,?,?,?,?,?)');
+            $stmt->execute([
+                $uid,
+                $transfer_no,
+                $amount,
+                $account_name,
+                $account_no,
+                $bank_name,
+                isset($result['status']) ? (int) $result['status'] : 0,
+            ]);
+
+            json_response([
+                'transfer_no' => $transfer_no,
+                'result' => $result,
+            ]);
+            break;
+
+        default:
+            json_response([], 404, '未知 action');
+    }
+} catch (Exception $e) {
+    json_response([], 500, '服务器异常: ' . $e->getMessage());
+}
+

@@ -1,0 +1,11 @@
+{
+  "name": "ikun-uniapp",
+  "version": "1.0.0",
+  "description": "收银台",
+  "scripts": {
+    "build:tabbar": "node scripts/build-tabbar-icons.js"
+  },
+  "devDependencies": {
+    "jimp": "^0.22.12"
+  }
+}
