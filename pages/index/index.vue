@@ -2,58 +2,33 @@
   <view class="container">
     <!-- 主要内容区域 -->
     <view class="content-wrapper">
-      <!-- 二维码显示区域（顶部） -->
-      <view v-if="payUrl" class="qr-container qr-container-top">
+      <!-- 二维码显示区域（顶部，始终显示、固定大小） -->
+      <view class="qr-container qr-container-fixed">
         <view class="qr-card">
           <image v-if="qrDisplaySrc" :src="qrDisplaySrc" mode="aspectFit" class="qr-image" />
-          <template v-else>
-            <canvas
-              canvas-id="payQrCode"
-              id="payQrCode"
-              class="qr-canvas"
-              :style="{ width: qrSize + 'px', height: qrSize + 'px' }"
-            />
-          </template>
-          <text class="qr-tip">买家可用支付宝/微信扫码完成付款</text>
+          <canvas
+            v-else-if="payUrl"
+            canvas-id="payQrCode"
+            id="payQrCode"
+            class="qr-canvas"
+            :style="{ width: qrSizePx + 'px', height: qrSizePx + 'px' }"
+          />
+          <view v-else class="qr-placeholder">
+            <text class="qr-placeholder-text">点击下方「生成二维码」</text>
+          </view>
+          <text class="qr-tip">{{ payUrl ? '买家可用支付宝/微信扫码完成付款' : '' }}</text>
         </view>
       </view>
 
-      <!-- 金额输入卡片 -->
-      <view class="card amount-card">
-        <view class="card-label">收款金额</view>
-        <view class="amount-input-wrapper">
+      <!-- 金额 + 通道 + 按钮 紧凑区 -->
+      <view class="card amount-card compact">
+        <view class="amount-row">
           <text class="currency-symbol">¥</text>
           <input class="amount-input" v-model="amount" type="digit" placeholder="0.00" />
         </view>
       </view>
 
-      <!-- 备注和分类卡片 -->
-      <view class="card info-card">
-        <view class="info-item">
-          <text class="info-label">收款备注</text>
-          <input class="info-input" v-model="subject" placeholder="请输入备注信息" />
-        </view>
-        <view class="info-divider"></view>
-        <view class="info-item">
-          <text class="info-label">分类</text>
-          <picker mode="selector" :range="categories" @change="onCategoryChange">
-            <view class="info-picker">
-              <text :class="['info-value', !currentCategory && 'placeholder']">
-                {{ currentCategory || '请选择分类' }}
-              </text>
-              <text class="picker-arrow">›</text>
-            </view>
-          </picker>
-        </view>
-        <view class="info-divider"></view>
-        <view class="info-item">
-          <text class="info-label">二维码有效期</text>
-          <text class="info-value">{{ expireLabel }}</text>
-        </view>
-      </view>
-
-      <!-- 收款通道（分段选择，居中） -->
-      <view class="channel-wrap">
+      <view class="channel-wrap compact">
         <view class="channel-segmented">
           <view
             v-for="(item, idx) in payTypes"
@@ -67,8 +42,7 @@
         </view>
       </view>
 
-      <!-- 操作按钮 -->
-      <view class="action-buttons">
+      <view class="action-buttons compact">
         <button class="btn btn-generate" :disabled="generatingQr" @click="createQr">
           <text class="btn-icon">📱</text>
           <text class="btn-text">{{ generatingQr ? '生成中...' : '生成二维码' }}</text>
@@ -77,6 +51,29 @@
           <text class="btn-icon">💾</text>
           <text class="btn-text">保存二维码</text>
         </button>
+      </view>
+
+      <!-- 备注 / 分类 / 有效期（可折叠或次要信息） -->
+      <view class="card info-card compact">
+        <view class="info-item">
+          <text class="info-label">收款备注</text>
+          <input class="info-input" v-model="subject" placeholder="选填" />
+        </view>
+        <view class="info-divider"></view>
+        <view class="info-item">
+          <text class="info-label">分类</text>
+          <picker mode="selector" :range="categories" @change="onCategoryChange">
+            <view class="info-picker">
+              <text :class="['info-value', !currentCategory && 'placeholder']">{{ currentCategory || '请选择' }}</text>
+              <text class="picker-arrow">›</text>
+            </view>
+          </picker>
+        </view>
+        <view class="info-divider"></view>
+        <view class="info-item">
+          <text class="info-label">有效期</text>
+          <text class="info-value">{{ expireLabel }}</text>
+        </view>
       </view>
     </view>
   </view>
@@ -93,7 +90,7 @@ export default {
       subject: '',
       payUrl: '',
       qrDisplaySrc: '',
-      qrSize: 400,
+      qrSizePx: 320,
       expireSeconds: 300,
       categories: ['商品', '餐饮', '服务'],
       currentCategory: '',
@@ -166,17 +163,17 @@ export default {
       const that = this
       const qr = new UQRCode()
       qr.data = this.payUrl
-      qr.size = this.qrSize
+      qr.size = this.qrSizePx
       qr.make()
       const ctx = uni.createCanvasContext('payQrCode', this)
       qr.canvasContext = ctx
       qr.drawCanvas().then(() => {
         ctx.draw(false, () => {
           setTimeout(() => {
-            uni.canvasToTempFilePath({
-              canvasId: 'payQrCode',
-              width: that.qrSize,
-              height: that.qrSize,
+        uni.canvasToTempFilePath({
+          canvasId: 'payQrCode',
+          width: that.qrSizePx,
+          height: that.qrSizePx,
               success(res) {
                 that.qrDisplaySrc = res.tempFilePath
               },
@@ -241,8 +238,8 @@ export default {
       setTimeout(() => {
         uni.canvasToTempFilePath({
           canvasId: 'payQrCode',
-          width: that.qrSize,
-          height: that.qrSize,
+          width: that.qrSizePx,
+          height: that.qrSizePx,
           success(res) {
             uni.saveImageToPhotosAlbum({
               filePath: res.tempFilePath,
@@ -279,44 +276,45 @@ export default {
 }
 
 .content-wrapper {
-  padding: 40rpx 36rpx 16rpx;
-  padding-top: 40rpx;
+  padding: 24rpx 28rpx 120rpx;
 }
 
 .card {
   background: #ffffff;
-  border-radius: 24rpx;
-  padding: 32rpx;
-  margin-bottom: 32rpx;
-  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.1);
+  border-radius: 20rpx;
+  padding: 28rpx 24rpx;
+  margin-bottom: 20rpx;
+  box-shadow: 0 6rpx 20rpx rgba(0, 0, 0, 0.08);
 }
 
-.card:last-of-type {
-  margin-bottom: 0;
-}
-
-.card-label {
-  font-size: 26rpx;
-  color: #909399;
+.card.compact {
+  padding: 20rpx 24rpx;
   margin-bottom: 16rpx;
+}
+
+.amount-card.compact {
+  margin-top: 48rpx;
 }
 
 .channel-wrap {
   display: flex;
   justify-content: center;
-  margin-top: 100rpx;
-  margin-bottom: 48rpx;
+  margin-bottom: 20rpx;
+}
+
+.channel-wrap.compact {
+  margin-top: 0;
+  margin-bottom: 16rpx;
 }
 
 .channel-segmented {
   display: flex;
   flex-direction: row;
   background: rgba(255, 255, 255, 0.95);
-  border-radius: 48rpx;
-  padding: 10rpx;
-  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.1);
-  width: 90%;
-  max-width: 520rpx;
+  border-radius: 40rpx;
+  padding: 8rpx;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.08);
+  width: 100%;
 }
 
 .channel-option {
@@ -324,9 +322,9 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10rpx;
-  padding: 20rpx 24rpx;
-  border-radius: 40rpx;
+  gap: 8rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 32rpx;
   transition: all 0.25s ease;
 }
 
@@ -349,39 +347,34 @@ export default {
   color: #ffffff;
 }
 
-.amount-card {
-  padding: 44rpx 36rpx;
-}
-
-.amount-input-wrapper {
+.amount-card .amount-row {
   display: flex;
   align-items: center;
-  margin-top: 20rpx;
 }
 
 .currency-symbol {
-  font-size: 48rpx;
+  font-size: 40rpx;
   font-weight: 600;
   color: #303133;
-  margin-right: 16rpx;
+  margin-right: 12rpx;
 }
 
 .amount-input {
   flex: 1;
-  font-size: 56rpx;
+  font-size: 44rpx;
   font-weight: 600;
   color: #303133;
 }
 
-.info-card {
+.info-card.compact {
   padding: 0;
 }
 
-.info-item {
+.info-card .info-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 32rpx 36rpx;
+  padding: 22rpx 24rpx;
 }
 
 .info-label {
@@ -418,22 +411,27 @@ export default {
   margin-left: 16rpx;
 }
 
-.info-divider {
+.info-card .info-divider {
   height: 1rpx;
   background: #ebeef5;
-  margin: 0 36rpx;
+  margin: 0 24rpx;
 }
 
 .action-buttons {
   display: flex;
-  gap: 32rpx;
-  margin-top: 48rpx;
+  gap: 24rpx;
+  margin-top: 24rpx;
+}
+
+.action-buttons.compact {
+  margin-top: 0;
+  margin-bottom: 20rpx;
 }
 
 .btn {
   flex: 1;
-  height: 100rpx;
-  border-radius: 50rpx;
+  height: 88rpx;
+  border-radius: 44rpx;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -478,37 +476,54 @@ export default {
   margin-top: 48rpx;
 }
 
-.qr-container-top {
+/* 顶部固定大小二维码区，始终显示 */
+.qr-container-fixed {
   margin-top: 0;
-  margin-bottom: 32rpx;
+  margin-bottom: 30rpx;
+  flex-shrink: 0;
 }
 
 .qr-card {
   background: #ffffff;
-  border-radius: 24rpx;
-  padding: 40rpx;
+  border-radius: 20rpx;
+  padding: 24rpx;
   display: flex;
   flex-direction: column;
   align-items: center;
-  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.1);
+  box-shadow: 0 6rpx 20rpx rgba(0, 0, 0, 0.08);
+  min-height: 360rpx;
+  box-sizing: border-box;
 }
 
+.qr-image,
 .qr-canvas {
-  display: block;
-  border-radius: 16rpx;
+  width: 320rpx;
+  height: 320rpx;
+  border-radius: 12rpx;
+  flex-shrink: 0;
 }
 
-.qr-image {
-  width: 500rpx;
-  height: 500rpx;
-  border-radius: 16rpx;
+.qr-placeholder {
+  width: 320rpx;
+  height: 320rpx;
+  border-radius: 12rpx;
+  background: #f5f7fa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qr-placeholder-text {
+  font-size: 26rpx;
+  color: #909399;
 }
 
 .qr-tip {
-  margin-top: 24rpx;
-  font-size: 26rpx;
+  margin-top: 16rpx;
+  font-size: 24rpx;
   color: #909399;
   text-align: center;
+  min-height: 36rpx;
 }
 </style>
 
