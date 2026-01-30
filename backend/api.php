@@ -645,6 +645,137 @@ try {
             ]);
             break;
 
+        case 'query_order':
+            $uid = require_login();
+            $trade_no = trim($_POST['trade_no'] ?? '');
+            if (!$trade_no) json_response([], 1, 'trade_no 不能为空');
+
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT * FROM bills WHERE user_id = ? AND trade_no = ? LIMIT 1');
+            $stmt->execute([$uid, $trade_no]);
+            $bill = $stmt->fetch();
+            if (!$bill) json_response([], 1, '订单不存在');
+
+            // 读取当前用户商户配置
+            $stmt = $pdo->prepare('SELECT * FROM merchant_configs WHERE user_id = ? LIMIT 1');
+            $stmt->execute([$uid]);
+            $cfg = $stmt->fetch();
+            if (!$cfg) json_response([], 1, '请先在设置中配置商户信息');
+
+            $customConfig = [
+                'apiurl' => env('IKUNPAY_API_BASE', 'https://pay.ikunpay.cn/'),
+                'pid' => $cfg['merchant_id'],
+                'platform_public_key' => $cfg['platform_public_key'],
+                'merchant_private_key' => $cfg['merchant_private_key'],
+            ];
+            $epay = new EpayCore($customConfig);
+
+            // 调用支付平台查询接口
+            $result = $epay->queryOrder($trade_no);
+
+            // 同步更新本地账单状态（尽量兼容：平台 status=1 表示已支付）
+            if (isset($result['status'])) {
+                $remoteStatus = (int)$result['status'];
+                if ($remoteStatus === 1 && (int)$bill['status'] !== 1) {
+                    $stmt = $pdo->prepare('UPDATE bills SET status = 1, paid_at = IFNULL(paid_at, NOW()) WHERE id = ?');
+                    $stmt->execute([(int)$bill['id']]);
+                } else if ($remoteStatus !== (int)$bill['status']) {
+                    $stmt = $pdo->prepare('UPDATE bills SET status = ? WHERE id = ?');
+                    $stmt->execute([$remoteStatus, (int)$bill['id']]);
+                }
+            }
+
+            $stmt = $pdo->prepare('SELECT * FROM bills WHERE id = ? LIMIT 1');
+            $stmt->execute([(int)$bill['id']]);
+            $updated = $stmt->fetch();
+
+            json_response([
+                'bill' => $updated,
+                'platform' => $result,
+            ]);
+            break;
+
+        case 'refund_order':
+            $uid = require_login();
+            $trade_no = trim($_POST['trade_no'] ?? '');
+            $money = floatval($_POST['money'] ?? 0);
+            if (!$trade_no) json_response([], 1, 'trade_no 不能为空');
+
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT * FROM bills WHERE user_id = ? AND trade_no = ? LIMIT 1');
+            $stmt->execute([$uid, $trade_no]);
+            $bill = $stmt->fetch();
+            if (!$bill) json_response([], 1, '订单不存在');
+            if ((int)$bill['status'] !== 1) json_response([], 1, '仅支持已支付订单退款');
+
+            $billAmount = floatval($bill['amount']);
+            if ($money <= 0) $money = $billAmount; // 默认全额退款
+            if ($money > $billAmount) json_response([], 1, '退款金额不能大于订单金额');
+            $moneyStr = number_format($money, 2, '.', '');
+
+            $stmt = $pdo->prepare('SELECT * FROM merchant_configs WHERE user_id = ? LIMIT 1');
+            $stmt->execute([$uid]);
+            $cfg = $stmt->fetch();
+            if (!$cfg) json_response([], 1, '请先在设置中配置商户信息');
+
+            $customConfig = [
+                'apiurl' => env('IKUNPAY_API_BASE', 'https://pay.ikunpay.cn/'),
+                'pid' => $cfg['merchant_id'],
+                'platform_public_key' => $cfg['platform_public_key'],
+                'merchant_private_key' => $cfg['merchant_private_key'],
+            ];
+            $epay = new EpayCore($customConfig);
+
+            $out_refund_no = 'R' . $uid . 'T' . time() . substr(str_shuffle('0123456789'), 0, 6);
+            $result = $epay->refund($out_refund_no, $trade_no, $moneyStr);
+
+            // 本地标记为已退款（状态值：3）
+            $stmt = $pdo->prepare('UPDATE bills SET status = 3 WHERE id = ?');
+            $stmt->execute([(int)$bill['id']]);
+
+            json_response([
+                'out_refund_no' => $out_refund_no,
+                'platform' => $result,
+            ]);
+            break;
+
+        case 'close_order':
+            $uid = require_login();
+            $trade_no = trim($_POST['trade_no'] ?? '');
+            if (!$trade_no) json_response([], 1, 'trade_no 不能为空');
+
+            $pdo = get_pdo();
+            $stmt = $pdo->prepare('SELECT * FROM bills WHERE user_id = ? AND trade_no = ? LIMIT 1');
+            $stmt->execute([$uid, $trade_no]);
+            $bill = $stmt->fetch();
+            if (!$bill) json_response([], 1, '订单不存在');
+            if ((int)$bill['status'] === 1) json_response([], 1, '已支付订单无法关闭');
+
+            $stmt = $pdo->prepare('SELECT * FROM merchant_configs WHERE user_id = ? LIMIT 1');
+            $stmt->execute([$uid]);
+            $cfg = $stmt->fetch();
+            if (!$cfg) json_response([], 1, '请先在设置中配置商户信息');
+
+            $customConfig = [
+                'apiurl' => env('IKUNPAY_API_BASE', 'https://pay.ikunpay.cn/'),
+                'pid' => $cfg['merchant_id'],
+                'platform_public_key' => $cfg['platform_public_key'],
+                'merchant_private_key' => $cfg['merchant_private_key'],
+            ];
+            $epay = new EpayCore($customConfig);
+
+            // SDK 未封装“关闭订单”，这里直接调用 execute。若平台不支持会返回错误信息。
+            $result = $epay->execute('api/pay/close', ['trade_no' => $trade_no]);
+
+            // 本地标记为已关闭（状态值：2）
+            $stmt = $pdo->prepare('UPDATE bills SET status = 2 WHERE id = ?');
+            $stmt->execute([(int)$bill['id']]);
+
+            json_response([
+                'platform' => $result,
+            ]);
+            break;
+
         case 'list_bills':
             $uid = require_login();
             $page = max(1, intval($_GET['page'] ?? 1));

@@ -27,9 +27,12 @@
           <text>订单号：{{ item.trade_no }}</text>
         </view>
         <view class="row small">
+          <text>商户单号：{{ item.out_trade_no }}</text>
+        </view>
+        <view class="row small">
           <text>支付方式：{{ item.type === 'alipay' ? '支付宝' : '微信' }}</text>
-          <text class="status" :class="{'paid': item.status === 1}">
-            {{ item.status === 1 ? '已支付' : '未支付' }}
+          <text class="status" :class="statusClass(item.status)">
+            {{ statusText(item.status) }}
           </text>
         </view>
         <view class="row small" v-if="item.paid_at">
@@ -37,6 +40,12 @@
         </view>
         <view class="row small">
           <text>创建时间：{{ item.created_at }}</text>
+        </view>
+
+        <view class="ops">
+          <button class="btn-op btn-op-query" @click="queryOrder(item)">查询</button>
+          <button class="btn-op btn-op-close" :disabled="item.status !== 0" @click="closeOrder(item)">关闭</button>
+          <button class="btn-op btn-op-refund" :disabled="item.status !== 1" @click="refundOrder(item)">退款</button>
         </view>
       </view>
       <view v-if="list.length === 0" class="empty">暂无账单</view>
@@ -92,6 +101,79 @@ export default {
         const data = await request('list_bills', params, 'GET')
         this.list = data.list || []
       } catch (e) {}
+    },
+    statusText(status) {
+      switch (Number(status)) {
+        case 1: return '已支付'
+        case 2: return '已关闭'
+        case 3: return '已退款'
+        default: return '未支付'
+      }
+    },
+    statusClass(status) {
+      const s = Number(status)
+      return {
+        paid: s === 1,
+        closed: s === 2,
+        refunded: s === 3
+      }
+    },
+    async queryOrder(item) {
+      try {
+        uni.showLoading({ title: '查询中...' })
+        const res = await request('query_order', { trade_no: item.trade_no })
+        if (res && res.bill) {
+          Object.assign(item, res.bill)
+        }
+        if (res && res.platform) {
+          const msg = [
+            `平台状态：${res.platform.status ?? ''}`,
+            `平台金额：${res.platform.money ?? ''}`,
+            `平台支付方式：${res.platform.type ?? ''}`
+          ].filter(Boolean).join('\n')
+          if (msg) uni.showToast({ title: '已同步状态', icon: 'success' })
+        }
+      } catch (e) {
+        // request 内部已提示
+      } finally {
+        uni.hideLoading()
+      }
+    },
+    async closeOrder(item) {
+      if (Number(item.status) !== 0) return
+      uni.showModal({
+        title: '关闭订单',
+        content: '确定要关闭该未支付订单吗？关闭后将无法继续支付。',
+        success: async (r) => {
+          if (!r.confirm) return
+          try {
+            uni.showLoading({ title: '关闭中...' })
+            await request('close_order', { trade_no: item.trade_no })
+            item.status = 2
+            uni.showToast({ title: '已关闭', icon: 'success' })
+          } catch (e) {} finally {
+            uni.hideLoading()
+          }
+        }
+      })
+    },
+    async refundOrder(item) {
+      if (Number(item.status) !== 1) return
+      uni.showModal({
+        title: '订单退款',
+        content: '默认全额退款，确定继续提现吗？',
+        success: async (r) => {
+          if (!r.confirm) return
+          try {
+            uni.showLoading({ title: '退款中...' })
+            await request('refund_order', { trade_no: item.trade_no })
+            item.status = 3
+            uni.showToast({ title: '已发起退款', icon: 'success' })
+          } catch (e) {} finally {
+            uni.hideLoading()
+          }
+        }
+      })
     }
   },
   onShow() {
@@ -202,6 +284,50 @@ export default {
 .status.paid {
   background: #f0f9ff;
   color: #67c23a;
+}
+
+.status.closed {
+  background: #f4f4f5;
+  color: #909399;
+}
+
+.status.refunded {
+  background: #fef0f0;
+  color: #f56c6c;
+}
+
+.ops {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 16rpx;
+}
+
+.btn-op {
+  flex: 1;
+  height: 72rpx;
+  border-radius: 16rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  border: none;
+}
+
+.btn-op[disabled] {
+  opacity: 0.5;
+}
+
+.btn-op-query {
+  background: #ecf5ff;
+  color: #409eff;
+}
+
+.btn-op-close {
+  background: #f4f4f5;
+  color: #606266;
+}
+
+.btn-op-refund {
+  background: #fef0f0;
+  color: #f56c6c;
 }
 
 .empty {
