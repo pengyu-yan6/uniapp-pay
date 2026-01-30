@@ -8,15 +8,30 @@
       <view class="card-body">
         <view class="form-item">
           <text class="form-label">商户号（PID）</text>
-          <input class="form-input" v-model="merchantId" placeholder="请输入商户号" />
+          <textarea
+            class="form-textarea form-textarea-pid"
+            v-model="merchantId"
+            placeholder="请输入商户号"
+            maxlength="64"
+          />
         </view>
         <view class="form-item">
           <text class="form-label">平台公钥</text>
-          <textarea class="form-textarea" v-model="platformPublicKey" placeholder="从商户后台获取平台公钥"></textarea>
+          <textarea
+            class="form-textarea form-textarea-key"
+            v-model="platformPublicKey"
+            placeholder="从商户后台获取平台公钥，粘贴完整公钥内容"
+            maxlength="3000"
+          />
         </view>
         <view class="form-item">
           <text class="form-label">商户私钥</text>
-          <textarea class="form-textarea" v-model="merchantPrivateKey" placeholder="请妥善保管商户私钥"></textarea>
+          <textarea
+            class="form-textarea form-textarea-key"
+            v-model="merchantPrivateKey"
+            placeholder="请妥善保管商户私钥，粘贴完整私钥内容"
+            maxlength="3000"
+          />
         </view>
       </view>
     </view>
@@ -189,6 +204,12 @@ export default {
   font-weight: 500;
 }
 
+.form-textarea-pid {
+  min-height: 88rpx;
+  height: 88rpx;
+  line-height: 1.5;
+}
+
 .form-input {
   width: 100%;
   padding: 24rpx;
@@ -198,6 +219,7 @@ export default {
   color: #303133;
   border: 1rpx solid #e4e7ed;
   box-sizing: border-box;
+  display: block;
 }
 
 .form-input:focus {
@@ -211,11 +233,25 @@ export default {
   padding: 24rpx;
   background: #f5f7fa;
   border-radius: 12rpx;
-  font-size: 28rpx;
+  font-size: 24rpx;
   color: #303133;
   border: 1rpx solid #e4e7ed;
   box-sizing: border-box;
-  line-height: 1.6;
+  line-height: 1.5;
+  overflow: hidden;
+  word-wrap: break-word;
+  word-break: break-all;
+  overflow-wrap: break-word;
+}
+
+.form-textarea-key {
+  min-height: 360rpx;
+  font-family: monospace;
+  word-break: break-all;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  max-width: 100%;
+  white-space: pre-wrap;
 }
 
 .form-textarea:focus {
@@ -351,4 +387,5 @@ export default {
   border: none;
   box-shadow: 0 8rpx 20rpx rgba(245, 108, 108, 0.3);
 }
+
 </style>
